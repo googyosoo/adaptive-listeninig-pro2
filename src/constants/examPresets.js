@@ -1,5 +1,5 @@
-// 구글 시트 웹앱 URL (선생님 발급 URL)
-export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbygQSIFi5ckCEdR5TUF9JKlXLCiC_2Ih5GkpK9CuaIg5xTYld2CbUWTzVxipkFh_ExU/exec";
+// 구글 시트 웹앱 URL (교사 화면에서 설정하거나 환경변수로 주입하는 BYOK 방식)
+export const GOOGLE_SCRIPT_URL = (typeof localStorage !== 'undefined' ? localStorage.getItem('google_sheet_script_url') : '') || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_SCRIPT_URL) || "";
 
 // 사전 탑재형 고품질 기출 모의평가 세트 (Exam Bank)
 export const EXAM_BANK_PRESETS = {
@@ -28,6 +28,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "july",
         saHint: "명사 - 7월을 뜻하는 영어 단어",
         saAcceptedAnswers: ["july", "July"],
+        phoneticTrapType: "schwa_reduction",
         translation: "M: 안녕하세요, 학생 여러분. 학교 사서 Baker 선생님입니다. 아시다시피 우리 학교 도서관은 여름방학 동안 리모델링 공사를 진행합니다. 공사 준비를 위해 대출한 모든 도서는 이번 주 금요일인 7월 10일까지 반납해야 합니다. 공사 기간 동안 도서 대출은 불가능하지만 전자책 서비스는 계속 이용하실 수 있습니다. 협조해 주셔서 감사합니다.",
         vocabulary: [
           { word: "renovate", meaning: "리모델링하다, 개조하다" },
@@ -56,6 +57,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "crepes",
         saHint: "명사 - 얇은 밀가루 반죽에 과일 등을 얹어 먹는 프랑스식 디저트",
         saAcceptedAnswers: ["crepes", "crepe", "crêpes", "크레이프"],
+        phoneticTrapType: "consonant_cluster_reduction",
         translation: "W: David, 이번 주 토요일에 열리는 지역 푸드 트럭 축제에 갈 예정이니?\nM: 응, Emily. 여러 나라의 전통 음식들이 많다고 들었어.\nW: 좋아! 나는 멕시코 타코랑 프랑스 크레페를 꼭 먹어보고 싶어.\nM: 나도 그래. 오후 1시에 정문에서 만나자.",
         vocabulary: [
           { word: "traditional", meaning: "전통적인" },
@@ -84,6 +86,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "water",
         saHint: "명사 - 물, 생수",
         saAcceptedAnswers: ["water", "Water"],
+        phoneticTrapType: "flap_t",
         translation: "W: Brian, 내일 하이킹 갈 배낭은 다 쌌니?\nM: 거의 다 쌌어요, 엄마. 그런데 스테인리스 물병이 어디 있는지 안 보여요.\nW: 아, 내가 오늘 아침에 씻어서 주방 식탁 위에 올려두었단다.",
         vocabulary: [
           { word: "stainless steel", meaning: "스테인리스강" },
@@ -118,6 +121,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "graduation",
         saHint: "명사 - 졸업, 졸업식",
         saAcceptedAnswers: ["graduation", "Graduation"],
+        phoneticTrapType: "palatalization",
         translation: "M: Clara, 우리 과학 동아리가 다음 주 금요일에 국립 로봇 센터를 방문한다는 소식 들었니?\nW: 응, Justin. Harrison 선생님께서 어제 말씀해 주셨어.\nM: 너도 같이 갈 거지? 우리 AI 프로젝트에 정말 환상적인 경험이 될 거야.\nW: 나도 정말 가고 싶었지만, 그날 언니의 대학교 졸업식에 참석해야만 해.",
         vocabulary: [
           { word: "attend", meaning: "참석하다" },
@@ -146,6 +150,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "discount",
         saHint: "명사 - 할인",
         saAcceptedAnswers: ["discount", "Discount"],
+        phoneticTrapType: "consonant_cluster_reduction",
         translation: "M: Green Tree 식물점에 오신 것을 환영합니다! 무엇을 도와드릴까요?\nW: 안녕하세요, 교실에 둘 소형 공기정화 식물을 좀 사려고 하는데요.\nM: 이 미니 스네이크 플랜트는 개당 10달러이고, 행잉 화분은 개당 15달러입니다.\nW: 스네이크 플랜트 2개와 행잉 화분 1개 주세요.\nM: 좋습니다! 현재 신학기 프로모션 진행 중이라 전체 금액에서 10% 할인을 받으실 수 있습니다.\nW: 좋네요! 여기 신용카드 있습니다.",
         vocabulary: [
           { word: "air-purifying", meaning: "공기 정화의" },
@@ -174,6 +179,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "attention",
         saHint: "명사 - 주의, 주목, 집중",
         saAcceptedAnswers: ["attention", "Attention"],
+        phoneticTrapType: "liaison_linking",
         translation: "W: Oliver, 영어 말하기 대회 원고 제출 마감일 확인했어?\nM: 응, Susan. 다음 주 월요일이야. 주제는 정했니?\nW: 환경 보호에 대해 이야기하려고 하는데, 도입부 쓰는 게 너무 어려워.\nM: 음, 충격적인 통계 자료나 수사학적 질문으로 시작하면 청중의 주의를 단번에 사로잡을 수 있어.",
         vocabulary: [
           { word: "submission deadline", meaning: "제출 마감일" },
@@ -208,6 +214,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "dollars",
         saHint: "명사 - 달러 (화폐 단위)",
         saAcceptedAnswers: ["dollars", "dollar", "Dollars"],
+        phoneticTrapType: "glottal_stop",
         translation: "W: 여보, 수리 기사님이 우리 세탁기는 더 이상 고칠 수 없대요.\nM: 정말이에요? 겨우 5년밖에 안 됐는데. 새 세탁기는 얼마 정도 하는데요?\nW: 에너지 절약형 새 모델이 대략 800달러 정도 해요.",
         vocabulary: [
           { word: "repair technician", meaning: "수리 기사" },
@@ -236,6 +243,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "backup",
         saHint: "명사 - 예비품, 백업 복사본",
         saAcceptedAnswers: ["backup", "Backup"],
+        phoneticTrapType: "glottal_stop",
         translation: "M: Jessica, 우리 조 역사 발표가 내일 1교시로 잡혀 있어.\nW: 알고 있어, Kevin. 시각 자료 슬라이드는 내가 전부 완성했어.\nM: USB에 백업 파일 담아오는 거 잊지 않았지?",
         vocabulary: [
           { word: "presentation", meaning: "발표" },
@@ -264,6 +272,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "eye",
         saHint: "명사 - 눈, 시선 (eye contact: 시선 맞춤)",
         saAcceptedAnswers: ["eye", "Eye"],
+        phoneticTrapType: "liaison_linking",
         translation: "W: Leo, 오늘 정말 긴장한 것 같네. 별일 없니?\nM: 솔직히 말씀드리면 Wilson 교수님, 오늘 오후에 대입 면접이 있는데 머리가 하얘질까 봐 너무 두려워요.\nW: 그건 아주 자연스러운 현상이란다, Leo. 말하기 전에 심호흡을 크게 하고 면접관들과 부드럽게 시선을 맞추는 것을 잊지 마렴.\nM: 하지만 만약 제가 답을 모르는 어려운 질문을 하시면 어떡하죠?",
         vocabulary: [
           { word: "admissions interview", meaning: "입학 면접" },
@@ -298,6 +307,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "fatigue",
         saHint: "명사 - 피로, 심신 피로감 (f로 시작하는 7글자)",
         saAcceptedAnswers: ["fatigue", "Fatigue"],
+        phoneticTrapType: "silent_letter",
         translation: "W: 교직원 및 학생 여러분, 좋은 아침입니다. 교감 Dr. Morrison입니다. 초연결 사회에서 과도한 화면 사용은 청소년들의 만성적인 정신적 피로와 수면 부족의 주된 원인이 되었습니다. 우리 학교 구성원들이 인지적 균형을 회복하고 대인 관계를 개선하도록 돕기 위해, 다음 주 월요일부터 연례 '스크린 프리 위크' 행사를 진행합니다. 이 캠페인 기간 동안 학생들은 소셜 미디어를 검색하는 대신 야외 스포츠, 독서 클럽, 대면 토론에 참여할 것을 권장합니다. 상세한 활동 일정과 소감문 양식은 오늘 담임 선생님을 통해 배부될 것입니다. 더 건강한 삶의 방식을 향한 이 뜻깊은 발걸음에 동참해 주셔서 감사합니다.",
         vocabulary: [
           { word: "fatigue", meaning: "피로, 극도의 피로감" },
@@ -326,6 +336,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "sustainable",
         saHint: "형용사 - 지속 가능한, 환경 친화적인",
         saAcceptedAnswers: ["sustainable", "Sustainable"],
+        phoneticTrapType: "schwa_reduction",
         translation: "M: Fiona, 전자 폐기물 수거 센터에 관한 시청 공지 봤니?\nW: 응, George. 하지만 솔직히 말해서, 전용 수거 장소를 설치하는 것만으로는 급증하는 전자 폐기물 문제를 해결할 수 없다고 생각해.\nM: 정말? 편리한 배출 장소를 제공하는 것이 재활용을 촉진하는 첫걸음 아닌가?\nW: 도움이 되긴 하지만, 제조사들이 지속 가능한 제품 설계를 도입하고 합리적인 비용의 수리 서비스를 제공하지 않는다면 소비자들은 계속해서 기기를 너무 일찍 교체할 거야.\nM: 아, 그러니까 기술 기업들의 구조적 변화가 문제를 근본적으로 해결하는 데 필수적이라는 뜻이구나.\nW: 정확해. 제조사의 확대된 책임이 핵심이야.",
         vocabulary: [
           { word: "sustainable", meaning: "지속 가능한" },
@@ -354,6 +365,7 @@ export const EXAM_BANK_PRESETS = {
         saBlankWord: "catastrophe",
         saHint: "명사 - 재앙, 참사, 파국 (c로 시작하는 11글자)",
         saAcceptedAnswers: ["catastrophe", "Catastrophe"],
+        phoneticTrapType: "silent_letter",
         translation: "W: Marcus, 내일 있을 국제 학술회의 발표를 오전 내내 연습하고 있더군요. 기분이 어때요?\nM: 솔직히 말씀드리면, Davis 교수님, 불안감이 극에 달하고 있어요. 만약 무대 위에서 부끄러운 문법적 실수를 하거나 완전히 머릿속이 하얘지면 어쩌죠?\nW: 우리 심리학 워크숍을 기억해 봐요, Marcus. 불안을 느끼는 건 자연스럽지만, 그것을 임박한 재앙이 아니라 준비 상태로 해석하는 것만으로도 신경계의 반응이 근본적으로 달라진답니다.\nM: 이성적으로는 이해가 되지만, 수백 개의 시선이 저를 향할 때 공황감을 억누르는 것은 정말 어렵습니다.\nW: 아드레날린과 맞서 싸우려 하지 마세요. 긴장감을 없애려 애쓰는 대신, 그 생리적 각성 상태를 청중과의 열정적인 소통 에너지로 전환해 보세요.",
         vocabulary: [
           { word: "catastrophe", meaning: "재앙, 파국" },
@@ -367,7 +379,7 @@ export const EXAM_BANK_PRESETS = {
 
 export const FALLBACK_EXAM = EXAM_BANK_PRESETS.round1.items;
 
-// 보안 기본 디폴트 키 (암호화된 문자열)
-export const DEFAULT_SECURE_UPSTAGE = "dXNfVFRQbnBZOWxKTk1wZkRqWmxwcnlYQkNPSEYzNkk=";
-export const DEFAULT_SECURE_GEMINI = "QUl6YVN5RHpMRDV4S0ROVUtvTVJ4djMzUWppMldQaHEta0JPVVpz";
-export const DEFAULT_SECURE_GOOGLE_CLIENT_ID = "MTIzOTgzNDQ3OTAwLXNpdXRtMjgyNzAwa2luNG9oZzVrbm43Z2tkZ2hlN2Q1LmFwcHMuZ29vZ2xldXNlcmNvbnRlbnQuY29t";
+// 기본 디폴트 키 빈 문자열 처리 (순수 사용자 직접 입력 BYOK 모델)
+export const DEFAULT_SECURE_UPSTAGE = "";
+export const DEFAULT_SECURE_GEMINI = "";
+export const DEFAULT_SECURE_GOOGLE_CLIENT_ID = "";

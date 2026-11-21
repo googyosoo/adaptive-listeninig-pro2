@@ -8,7 +8,8 @@ export function PitchContourCanvas({
   sentenceText,
   userPitchSamples = [],
   isRecording = false,
-  liveSample = null
+  liveSample = null,
+  onAnalysisComplete = null
 }) {
   const canvasRef = useRef(null);
 
@@ -17,15 +18,27 @@ export function PitchContourCanvas({
     return generateReferencePitchContour(sentenceText, 3.0);
   }, [sentenceText]);
 
-  // 2. DTW 억양 유사도 점수 산출
+  // 2. DTW 억양 유사도 점수 산출 (wordsTimeline 정렬 기반 확장 지표 포함)
   const dtwAnalysis = React.useMemo(() => {
     if (!userPitchSamples || userPitchSamples.length === 0) {
       return null;
     }
-    return calculateDtwIntonationScore(refModel.points, userPitchSamples, refModel.expectedEnd);
+    return calculateDtwIntonationScore(
+      refModel.points,
+      userPitchSamples,
+      refModel.expectedEnd,
+      refModel.wordsTimeline
+    );
   }, [refModel, userPitchSamples]);
 
-  // 3. Canvas 2D 듀얼 커브 렌더링
+  // 3. 외부 콜백 전달 (onAnalysisComplete 연동)
+  useEffect(() => {
+    if (dtwAnalysis && typeof onAnalysisComplete === 'function') {
+      onAnalysisComplete(dtwAnalysis);
+    }
+  }, [dtwAnalysis, onAnalysisComplete]);
+
+  // 4. Canvas 2D 듀얼 커브 렌더링
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -87,7 +100,7 @@ export function PitchContourCanvas({
 
     // [B] 단어별 세로 가이드 점선 및 라벨 렌더링
     if (refModel.wordsTimeline && refModel.wordsTimeline.length > 0) {
-      refModel.wordsTimeline.forEach((wt, idx) => {
+      refModel.wordsTimeline.forEach((wt) => {
         const xStart = getX(wt.startSec);
         const xEnd = getX(wt.endSec);
 
@@ -230,23 +243,47 @@ export function PitchContourCanvas({
 
       {/* 하단 억양 분석 & 종결조 판정 가이드 */}
       {dtwAnalysis ? (
-        <div className="bg-slate-800/80 p-2.5 rounded-lg border border-slate-700/60 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono ${
-              dtwAnalysis.endIntonationMatch 
-                ? 'bg-emerald-900/60 text-emerald-300 border border-emerald-500/30' 
-                : 'bg-amber-900/60 text-amber-300 border border-amber-500/30'
-            }`}>
-              {dtwAnalysis.feedbackMessage.split('!')[0] + '!'}
-            </span>
-            <span className="text-slate-300 text-[11px]">
-              {dtwAnalysis.feedbackMessage.split('!')[1] || ''}
-            </span>
+        <div className="bg-slate-800/80 p-2.5 rounded-lg border border-slate-700/60 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono ${
+                dtwAnalysis.endIntonationMatch 
+                  ? 'bg-emerald-900/60 text-emerald-300 border border-emerald-500/30' 
+                  : 'bg-amber-900/60 text-amber-300 border border-amber-500/30'
+              }`}>
+                {dtwAnalysis.feedbackMessage.split('!')[0] + '!'}
+              </span>
+              <span className="text-slate-300 text-[11px]">
+                {dtwAnalysis.feedbackMessage.split('!')[1] || ''}
+              </span>
+            </div>
+
+            <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2">
+              <span>목표 종결조: {refModel.expectedEnd === 'rising' ? '↗️ 상승조 (의문문)' : '↘️ 하강조 (평서문)'}</span>
+            </div>
           </div>
 
-          <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2">
-            <span>목표 종결조: {refModel.expectedEnd === 'rising' ? '↗️ 상승조 (의문문)' : '↘️ 하강조 (평서문)'}</span>
-          </div>
+          {/* 평탄 강세(flat) 감지 내용어 안내 배지 */}
+          {dtwAnalysis.flatContentWords && dtwAnalysis.flatContentWords.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-700/50 text-[11px] font-mono">
+              <span className="text-amber-400 font-bold flex items-center gap-1">
+                <span>⚠️ 강세 보강 권장 단어:</span>
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {dtwAnalysis.flatContentWords.map((w, wIdx) => (
+                  <span
+                    key={wIdx}
+                    className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/30 font-bold"
+                  >
+                    {w}
+                  </span>
+                ))}
+              </div>
+              <span className="text-slate-400 text-[10px]">
+                (내용어 피치 고조가 평탄합니다. 해당 단어에 강세를 살려 발화해 보세요)
+              </span>
+            </div>
+          )}
         </div>
       ) : (
         <div className="text-[11px] text-slate-400 text-center py-1 font-mono">

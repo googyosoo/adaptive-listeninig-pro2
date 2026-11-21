@@ -147,8 +147,13 @@ export function generateReferencePitchContour(sentenceText, targetDurationSec = 
         pitch = 145 + Math.sin(progressInWord * Math.PI) * 15;
       }
     } else {
-      // 문장 시작 전/후 여백
-      pitch = 140;
+      // 문장 시작 전/후 여백 (종결 후 여백에서는 종결 억양 높낮이 유지)
+      const lastWord = wordsTimeline[wordsTimeline.length - 1];
+      if (lastWord && t > lastWord.endSec) {
+        pitch = expectedEnd === 'rising' ? 250 : 120;
+      } else {
+        pitch = 140;
+      }
     }
 
     // 자연스러운 미세 비브라토/인토네이션 곡선 가미
@@ -171,27 +176,73 @@ export function generateReferencePitchContour(sentenceText, targetDurationSec = 
 /**
  * ⚡ DTW (Dynamic Time Warping) 억양 궤적 유사도 계산 알고리즘
  * 시간 왜곡을 보정하여 두 음성 곡선의 형태학적(Shape) 일치도를 0~100점 점수로 산출
+ * @param {Array} refPoints 기준 억양 포인트 배열 [{ time, pitch }]
+ * @param {Array} userPoints 사용자 피치 샘플 배열 [{ time, pitch }] 또는 [pitch]
+ * @param {string} expectedEnd 예상 종결조 ('rising' | 'falling')
+ * @param {Array} wordsTimeline 단어 타임라인 메타데이터 배열
  */
-export function calculateDtwIntonationScore(refPoints = [], userPoints = [], expectedEnd = 'falling') {
+export function calculateDtwIntonationScore(
+  refPoints = [],
+  userPoints = [],
+  expectedEnd = 'falling',
+  wordsTimeline = []
+) {
+  // 사용자 샘플 정규화 ({ time, pitch } 보장)
+  const normalizedUserSamples = (userPoints || []).map((p, idx) => {
+    if (typeof p === 'number') {
+      return { time: idx * 0.04, pitch: p };
+    }
+    return {
+      time: typeof p?.time === 'number' ? p.time : idx * 0.04,
+      pitch: typeof p?.pitch === 'number' ? p.pitch : 0
+    };
+  });
+
+  const totalUserSamples = normalizedUserSamples.length;
+  const voicedSamples = normalizedUserSamples.filter(s => s.pitch > 50);
+  const voicedCount = voicedSamples.length;
+  const voicedRatio = totalUserSamples > 0 ? Number((voicedCount / totalUserSamples).toFixed(2)) : 0;
+
+  let pitchRangeHz = 0;
+  if (voicedCount >= 2) {
+    const minPitch = Math.min(...voicedSamples.map(s => s.pitch));
+    const maxPitch = Math.max(...voicedSamples.map(s => s.pitch));
+    pitchRangeHz = Math.round(maxPitch - minPitch);
+  }
+
+  // 1. 유효 피치 값(voiced) 검사 및 빈 배열 예외 방어
   if (!refPoints.length || !userPoints.length) {
     return {
       intonationScore: 0,
       endIntonationMatch: false,
       endSlope: 0,
-      feedbackMessage: '목소리가 충분히 녹음되지 않았습니다.'
+      expectedEnd,
+      feedbackMessage: '목소리가 충분히 녹음되지 않았습니다.',
+      wordPitchDeviations: [],
+      flatContentWords: [],
+      summaryMetrics: {
+        voicedRatio,
+        pitchRangeHz
+      }
     };
   }
 
-  // 1. 유효 피치 값(voiced) 필터링 및 z-score / 정규화
-  const refPitches = refPoints.map(p => p.pitch).filter(p => p > 50);
-  const userPitches = userPoints.map(p => p.pitch).filter(p => p > 50);
+  const refPitches = refPoints.map(p => (typeof p === 'number' ? p : p.pitch)).filter(p => p > 50);
+  const userPitches = voicedSamples.map(s => s.pitch);
 
   if (userPitches.length < 5) {
     return {
       intonationScore: 35,
       endIntonationMatch: false,
       endSlope: 0,
-      feedbackMessage: '마이크 음량이 너무 작거나 목소리가 또렷하지 않습니다.'
+      expectedEnd,
+      feedbackMessage: '마이크 음량이 너무 작거나 목소리가 또렷하지 않습니다.',
+      wordPitchDeviations: [],
+      flatContentWords: [],
+      summaryMetrics: {
+        voicedRatio,
+        pitchRangeHz
+      }
     };
   }
 
@@ -250,12 +301,112 @@ export function calculateDtwIntonationScore(refPoints = [], userPoints = [], exp
       : '⚠️ 차분한 하강조 권장! 문장 끝을 과하게 올리지 않고 부드럽게 마무리해 보세요.';
   }
 
+  // 4. 단어 타임라인 정렬 기반 단어별 피치 편차 및 평탄 강세(flat) 분석
+  const wordPitchDeviations = [];
+  const flatWordsCollector = [];
+
+  if (Array.isArray(wordsTimeline) && wordsTimeline.length > 0) {
+    const refDuration = wordsTimeline[wordsTimeline.length - 1].endSec || 2.8;
+    const userMaxTime = normalizedUserSamples[normalizedUserSamples.length - 1].time || refDuration;
+    const timeScale = userMaxTime > 0.1 ? (refDuration / userMaxTime) : 1;
+
+    const refMean = refPitches.length ? (refPitches.reduce((a, b) => a + b, 0) / refPitches.length) : 170;
+    const userMean = userPitches.length ? (userPitches.reduce((a, b) => a + b, 0) / userPitches.length) : 170;
+
+    wordsTimeline.forEach((wt) => {
+      const wName = wt.cleanWord || wt.word;
+      const isContentWord = !!wt.isContentWord;
+
+      // 기준 억양에서 해당 단어 구간의 피치
+      const targetInWord = refPoints.filter(p => {
+        const t = typeof p.time === 'number' ? p.time : 0;
+        return t >= wt.startSec && t <= wt.endSec && (p.pitch || 0) > 50;
+      });
+      const targetAvgPitch = targetInWord.length 
+        ? Math.round(targetInWord.reduce((acc, p) => acc + (p.pitch || 0), 0) / targetInWord.length) 
+        : Math.round(refMean);
+      const targetMaxPitch = targetInWord.length
+        ? Math.max(...targetInWord.map(p => p.pitch || 0))
+        : targetAvgPitch;
+
+      // 사용자 발화에서 매핑된 단어 구간의 피치 샘플
+      let userInWord = normalizedUserSamples.filter(s => {
+        const mappedT = s.time * timeScale;
+        return mappedT >= wt.startSec && mappedT <= wt.endSec && s.pitch > 50;
+      });
+
+      // 발화 구간 경계 오차 보정 (+- 80ms)
+      if (userInWord.length === 0) {
+        userInWord = normalizedUserSamples.filter(s => {
+          const mappedT = s.time * timeScale;
+          return mappedT >= (wt.startSec - 0.08) && mappedT <= (wt.endSec + 0.08) && s.pitch > 50;
+        });
+      }
+
+      const userAvgPitch = userInWord.length
+        ? Math.round(userInWord.reduce((acc, s) => acc + s.pitch, 0) / userInWord.length)
+        : 0;
+      const userMaxPitch = userInWord.length
+        ? Math.max(...userInWord.map(s => s.pitch))
+        : 0;
+
+      const deviation = userAvgPitch > 0 ? (userAvgPitch - targetAvgPitch) : -targetAvgPitch;
+
+      // 강세 상태 판정 ('matched' | 'flat' | 'over')
+      let status = 'matched';
+      const refStressProminence = targetMaxPitch - refMean;
+
+      if (isContentWord) {
+        if (userAvgPitch === 0) {
+          status = 'flat';
+        } else {
+          const userStressProminence = userMaxPitch - userMean;
+          if (refStressProminence >= 12 && userStressProminence < Math.max(6, refStressProminence * 0.4)) {
+            status = 'flat';
+          } else if (userStressProminence > (refStressProminence * 1.8 + 35)) {
+            status = 'over';
+          } else {
+            status = 'matched';
+          }
+        }
+
+        if (status === 'flat') {
+          flatWordsCollector.push(wName);
+        }
+      } else {
+        const userStressProminence = userMaxPitch > 0 ? (userMaxPitch - userMean) : 0;
+        if (userStressProminence > 35) {
+          status = 'over';
+        } else {
+          status = 'matched';
+        }
+      }
+
+      wordPitchDeviations.push({
+        word: wName,
+        isContentWord,
+        targetAvgPitch,
+        userAvgPitch,
+        deviation,
+        status
+      });
+    });
+  }
+
+  const flatContentWords = [...new Set(flatWordsCollector)];
+
   return {
     intonationScore,
     endIntonationMatch,
     endSlope,
     expectedEnd,
-    feedbackMessage: endFeedback
+    feedbackMessage: endFeedback,
+    wordPitchDeviations,
+    flatContentWords,
+    summaryMetrics: {
+      voicedRatio,
+      pitchRangeHz
+    }
   };
 }
 

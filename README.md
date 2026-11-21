@@ -1,58 +1,121 @@
-# Adaptive Listening PRO 2.0 (초개인화 수능 영어 듣기 평가 플랫폼)
+# Adaptive Listening PRO 2.0 (수능 영어 듣기 초개인화 적응형 학습 플랫폼)
 
-[![Deploy to GitHub Pages](https://github.com/googyosoo/adaptive-listeninig-pro2/actions/workflows/deploy.yml/badge.svg)](https://github.com/googyosoo/adaptive-listeninig-pro2/actions/workflows/deploy.yml)
+[![Deploy to GitHub Pages](https://github.com/googyosoo/adaptive-listeninig-pro2/actions/workflows/pages.yml/badge.svg)](https://github.com/googyosoo/adaptive-listeninig-pro2/actions/workflows/pages.yml)
 
-수능 영어 듣기 실전 대비 및 학생 맞춤형 적응형 평가(Computer Adaptive Testing)를 지원하는 차세대 웹 플랫폼입니다.
-
----
-
-## 🚀 아키텍처 및 기술 스택
-
-- **Build System & Framework**: [Vite 8](https://vitejs.dev/) + [React 19](https://react.dev/)
-- **Styling**: [Tailwind CSS v4](https://tailwindcss.com/) + 하이엔드 어학기 스큐어모피즘(Skeuomorphism) 디자인 토큰
-- **Audio Engine**: Web Audio API (수능 오리지널 차임벨 4음 합성기) + Google Gemini AI Studio TTS (PCM 24kHz -> WAV Blob 실시간 변환 및 캐싱)
-- **Multi-National Accent Engine**: 미국(GA/바리톤), 영국(RP), 호주(Aussie Drawl), 캐나다(Crisp), 인도(Th-stopping & Syllable-timed 리듬 치환) 5개국 원어민 음운 분리
-- **AI Inference Engine**: Google Gemini Flash 최우선 멀티 모델 체인 (`gemini-flash-lite`, `gemini-3.5-flash-lite`, `gemini-3.7-flash`) + Upstage Solar Pro 보조 엔진
-- **CI/CD**: GitHub Actions 기반 GitHub Pages 자동 빌드 및 무중단 배포
+수능 영어 듣기 실전 대비와 학생별 취약 음운 맞춤형 적응형 평가(Computer Adaptive Testing)를 지원하는 고등학교 교사용 어학 플랫폼입니다.
 
 ---
 
-## 📁 프로젝트 구조
+## 1. 플랫폼 개요 및 교육적 목적
+
+- **7대 수능 음운 규칙 정밀 진단**: 연음(Liaison), 유음화(Flapping), 자음 탈락(Elision), 자음 동화(Assimilation), 성문음화(Glottal Stop), 약화(Reduction), 기능어 압축을 실시간 분석합니다.
+- **5개국 원어민 음성 변환**: 미국(GA), 영국(RP), 호주(Aussie Drawl), 캐나다(Crisp), 인도(Th-stopping 및 음절 박자 리듬) 5개국 원어민 억양을 선택하여 청취 훈련을 진행할 수 있습니다.
+- **피치 곡선 시각화와 DTW 분석**: 원어민 발음의 음고(Pitch Contour)와 학생 음성을 동적 시간 워핑(DTW) 알고리즘으로 비교해 억양 일치도를 즉시 피드백합니다.
+- **수능 실전 환경 완벽 재현**: 4음 차임벨 합성기, OMR 카드 마킹 시스템, 수능 규격 타이머, 연계 문항 딕테이션 훈련을 한 화면에서 지원합니다.
+
+---
+
+## 2. 교사 빠른 시작 안내
+
+### 교사용 관리자 모드 접속
+1. 웹 브라우저로 플랫폼 주소에 접속합니다.
+2. 초기 로그인 화면 하단의 **[교사용 관리자 로그인]** 버튼을 클릭합니다.
+3. 교사 인증 비밀번호를 입력하고 접속합니다.
+   - **기본 비밀번호**: `1234`
+4. 교사용 종합 관리 센터(Teacher Center)로 진입합니다.
+
+### 주요 교사 메뉴 구성
+- **학급 청해 건강도 (Class Pulse)**: 5회 이상 오답자, 점수 급락자, 3문항 연속 오답자를 실시간 감지하여 이상 징후 알림을 표시합니다.
+- **진단 모둠 자동 편성**: 연음 취약군, 억양 혼동군, 어휘 미숙군, 실전 완성군 4개 모둠으로 학생들을 자동 분류하고 맞춤 과제를 배정합니다.
+- **NEIS 교과세특 승인 대기열**: AI가 생성한 학생별 세특 초안을 검토, 수정, 승인하고 나이스 규격에 맞춰 클립보드로 복사합니다.
+- **Firebase 하이브리드 관리자**: 오프라인 대기열(Outbox) 동기화 상태 점검과 Firestore 데이터베이스 연결을 설정합니다.
+
+---
+
+## 3. AI 키 설정 안내 (BYOK 방식)
+
+본 플랫폼은 사용자가 직접 발급받은 API 키를 사용하는 **BYOK(Bring Your Own Key)** 구조로 동작합니다. 서버에 API 키를 영구 저장하지 않으므로 보안상 안전합니다.
+
+### 키 등록 방법
+1. 메인 화면 우측 상단의 **[⚙️ API 설정]** 아이콘을 클릭합니다.
+2. 보유한 API 키를 해당 입력란에 등록합니다.
+   - **Google Gemini API Key**: 학생 맞춤형 신규 문항 생성, 취약점 정밀 진단 코칭, 세특 초안 생성에 활용됩니다. (Google AI Studio에서 무료 발급 가능)
+   - **Upstage Solar API Key**: 고품질 한국어 맞춤형 해설 및 교과 세특 문장 다듬기 보조 엔진으로 활용됩니다.
+3. **[설정 저장하기]**를 누르면 브라우저 로컬 저장소(localStorage)에 안전하게 암호화 보관됩니다.
+
+> **키가 없어도 이용 가능한가요?**  
+> 네, 가능합니다. API 키가 없어도 공인 수능 기출 문제 세트 응시, 실전 OMR 마킹 채점, Web Audio 기반 차임벨 듣기 평가는 완전하게 작동합니다. 신규 AI 문항 출제나 맞춤 코칭 생성을 요청할 때만 키 입력 모달이 자동으로 안내됩니다.
+
+---
+
+## 4. 학생 평가 기록 저장 및 데이터 동기화 구조
+
+학생들의 시험 결과와 오답 기록은 3단계 하이브리드 파이프라인으로 안전하게 보존됩니다.
 
 ```
-adaptive-listening-pro2/
-├── .github/
-│   └── workflows/
-│       └── deploy.yml          # GitHub Pages 자동 배포 파이프라인
-├── src/
-│   ├── components/             # 독립 UI 컴포넌트 (RadarChartWidget 등)
-│   ├── constants/              # 기출 프리셋(Exam Bank) 및 보이스 프로필 설정
-│   │   ├── examPresets.js
-│   │   └── voices.js
-│   ├── services/               # Gemini & Upstage LLM API 통합 서비스
-│   │   └── llmService.js
-│   ├── utils/                  # 오디오 합성 및 음운 정제 유틸리티
-│   │   ├── audioUtils.js
-│   │   └── textTransforms.js
-│   ├── App.jsx                 # 적응형 수능 듣기 메인 애플리케이션
-│   ├── index.css               # 스큐어모피즘 하드웨어 섀시 및 Tailwind 스타일
-│   └── main.jsx
-├── index.html
-├── package.json
-└── vite.config.js
+[학생 클라이언트 응시]
+        │
+        ▼
+[1단계: 로컬 저장소 (localStorage)] ── 오프라인 상태에서도 즉시 안전 저장
+        │
+        ├────────────────────────────────┐
+        ▼                                ▼
+[2단계: 교사 스프레드시트 (GAS WebApp)]   [2단계: Firebase Firestore]
+전국 단위 네트워크 차단 환경 대비          학교 전산망 클라우드 실시간 동기화
+        │
+        ▼
+[3단계: 교사용 대시보드 및 NEIS 반영]
+- 성적 일람표 CSV 및 TSV 내보내기
+- NEIS 300바이트 및 1500바이트 클립보드 원클릭 복사
 ```
+
+1. **1차 로컬 저장소 (Offline-First Outbox)**:
+   - 네트워크 연결이 불안정하거나 끊기더라도 학생 브라우저 내부에 즉각 기록됩니다.
+   - 미전송 데이터는 대기열(Outbox)에 보관되며 재연결 시 자동 재전송됩니다.
+2. **2차 원격 저장소 (하이브리드 선택 지원)**:
+   - **Google Sheets 연동**: Google Apps Script 웹앱 URL을 등록하면 학급별 성적 시트에 자동 누적됩니다.
+   - **Firebase Firestore 연동**: 실시간 데이터베이스를 통해 교사가 원격으로 학생들의 풀이 현황을 모니터링합니다.
+3. **3차 교사용 내보내기 및 나이스 입력**:
+   - 학급 전체 성적을 엑셀(CSV, TSV)로 내려받을 수 있습니다.
+   - 학생별 세특 문구를 나이스 입력창에 바로 붙여넣을 수 있도록 1,500바이트 규격 검증기를 제공합니다.
 
 ---
 
-## 🛠️ 로컬 개발 및 실행
+## 5. 나이스(NEIS) 세특 작성 및 교육부 규정 준수
 
+- **교육부 훈령 및 기재 요령 100% 준수**: 공인어학시험명, 교외 수상 실적, 외부 기관명, 모의고사 성적, 상용 플랫폼 상호명, 학생 실명 주어 서술을 철저히 배제합니다.
+- **바이트 계산 규격 탑재**: 한글 1자 3바이트, 영문과 공백 1바이트, 줄바꿈 2바이트 기준으로 정확한 실시간 잔여 바이트를 표시합니다.
+- **3단 객관적 서술 구조**: '관찰된 구체적 활동 ➔ 수행 및 해결 과정 ➔ 발현된 학업 역량' 구조로 격식체 종결 어미(~함, ~음, ~임)를 적용합니다.
+
+---
+
+## 6. 로컬 개발 및 실행 방법
+
+### 요구 사양
+- Node.js 18.0.0 이상
+- npm 9.0.0 이상
+
+### 설치 및 실행 명령어
 ```bash
-# 의존성 설치
+# 1. 저장소 복제 및 이동
+cd adaptive-listening-pro2
+
+# 2. 의존 패키지 설치
 npm install
 
-# 로컬 개발 서버 실행 (Hot Reload 지원)
+# 3. 개발 서버 구동 (기본 포트: 5173)
 npm run dev
 
-# 프로덕션 빌드
+# 4. 프로덕션 빌드 (dist 폴더 생성)
 npm run build
+
+# 5. 프로덕션 미리보기 서버 실행 (포트: 4173)
+npm run preview
 ```
+
+---
+
+## 7. 정적 호스팅 및 배포 안내 (GitHub Pages)
+
+- 본 프로젝트는 Vite `base: './'` 설정이 적용되어 있어 GitHub Pages, Vercel, Netlify 등 정적 웹 호스팅 환경 어디서나 동작합니다.
+- `.github/workflows/pages.yml` 파이프라인이 포함되어 있어 `main` 브랜치에 코드를 푸시하면 GitHub Pages로 자동 배포됩니다.

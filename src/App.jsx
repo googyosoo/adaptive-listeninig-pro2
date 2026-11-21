@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import confetti from 'canvas-confetti';
 import { 
   GOOGLE_SCRIPT_URL, 
@@ -22,29 +22,58 @@ import {
 } from './utils/textTransforms';
 import { 
   playChimeAudio, 
-  pcmToWavBlobUrl 
+  pcmToWavBlobUrl,
+  registerAudioUrl, 
+  revokeAudioUrl, 
+  revokeAllAudioUrls, 
+  prefetchAudioWithConcurrency 
 } from './utils/audioUtils';
-import { callUnifiedLlm as rawCallUnifiedLlm } from './services/llmService';
+import { callUnifiedLlm } from './services/llmService';
 import { RadarChartWidget } from './components/RadarChartWidget';
 import { PhoneticRadarWidget, PHONETIC_RULE_KEYS } from './components/PhoneticRadarWidget';
 import { PitchContourCanvas } from './components/PitchContourCanvas';
 import { RealtimePitchTracker } from './utils/pitchTracker';
+import AgentCoachPanel from './components/AgentCoachPanel';
+const TeacherAgentCopilotPanel = React.lazy(() => import('./components/TeacherAgentCopilotPanel'));
+import { 
+  normalizePhoneticCategory, 
+  verifyListeningQuestion, 
+  calculateNeisBytes as officialCalculateNeisBytes, 
+  verifyNeisSeTeuk 
+} from './services/verifiers';
+import { 
+  syncSubmissionDual, 
+  flushSyncOutbox, 
+  getOrUpdateStudentProfile, 
+  subscribeStudentProfile, 
+  logEpisodicError, 
+  getDueReviewItems, 
+  stageApprovalQueueItem, 
+  resolveApprovalQueueItem, 
+  subscribeApprovalQueue, 
+  subscribeStudentInterventions, 
+  saveFirebaseConfig, 
+  clearFirebaseConfig, 
+  isFirebaseReady, 
+  getStoredFirebaseConfig 
+} from './services/firebase';
+import { 
+  planDailyListeningMission, 
+  runAcousticPhoneticCritic, 
+  generateVerifiedTwinQuestion, 
+  generateDynamicRoleplayTurn, 
+  detectClassPulseAndGroups, 
+  draftAgenticSeTeuk 
+} from './services/agentTools';
 
     export default function App() {
-      // 보안 디코더 (GitHub Secret Scanning 방지 및 안전한 로컬 보관)
-      const decodeSecureKey = (encoded) => {
-        try { return atob(encoded); } catch(e) { return ''; }
-      };
-      const DEFAULT_SECURE_UPSTAGE = "dXNfVFRQbnBZOWxKTk1wZkRqWmxwcnlYQkNPSEYzNkk=";
-      const DEFAULT_SECURE_GEMINI = "QUl6YVN5RHpMRDV4S0ROVUtvTVJ4djMzUWppMldQaHEta0JPVVpz";
-      const DEFAULT_SECURE_GOOGLE_CLIENT_ID = "MTIzOTgzNDQ3OTAwLXNpdXRtMjgyNzAwa2luNG9oZzVrbm43Z2tkZ2hlN2Q1LmFwcHMuZ29vZ2xldXNlcmNvbnRlbnQuY29t";
 
       // 1. 상태 관리
       const [examState, setExamState] = useState('login'); // login | idle | generating | taking | evaluating | result | teacher_login | teacher_dashboard
 
       // Google Identity Services (SSO) 상태 관리
-      const [googleClientId, setGoogleClientId] = useState(() => localStorage.getItem('google_client_id') || decodeSecureKey(DEFAULT_SECURE_GOOGLE_CLIENT_ID));
-      const [googleClientIdInput, setGoogleClientIdInput] = useState(() => localStorage.getItem('google_client_id') || decodeSecureKey(DEFAULT_SECURE_GOOGLE_CLIENT_ID));
+      const [googleClientId, setGoogleClientId] = useState(() => localStorage.getItem('google_client_id') || "");
+      const [googleClientIdInput, setGoogleClientIdInput] = useState(() => localStorage.getItem('google_client_id') || "");
       const [googleUser, setGoogleUser] = useState(() => {
         try {
           return JSON.parse(localStorage.getItem('google_auth_user') || 'null');
@@ -97,6 +126,24 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
 
       const [isSubmitting, setIsSubmitting] = useState(false);
       const [hasSubmitted, setHasSubmitted] = useState(false); 
+
+      // [신규] 에이전트 코치 및 복습 상태
+      const [dailyMission, setDailyMission] = useState(null);
+      const [isMissionLoading, setIsMissionLoading] = useState(false);
+      const [dueReviewCount, setDueReviewCount] = useState(0);
+      const [studentProfile, setStudentProfile] = useState(null);
+
+      // [신규] 교사용 코파일럿 및 Firebase 상태
+      const [approvalQueue, setApprovalQueue] = useState([]);
+      const [classPulseAlerts, setClassPulseAlerts] = useState([]);
+      const [diagnosticGroups, setDiagnosticGroups] = useState([]);
+      const [isFbConnected, setIsFbConnected] = useState(() => isFirebaseReady());
+      const [outboxCount, setOutboxCount] = useState(0);
+      const [seTeukMode, setSeTeukMode] = useState('1500B'); // '300B' | '1500B'
+
+      // [신규] 롤플레잉 돌발 상황 확장 상태
+      const [isExpandingTurn, setIsExpandingTurn] = useState(false);
+      const [dynamicTurnData, setDynamicTurnData] = useState(null); 
 
       // Audio/TTS 상태 (2단계 고도화)
       const [playingId, setPlayingId] = useState(null);
@@ -279,12 +326,12 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
 
       // AI 엔진 선택 및 키 관리 (주력 엔진: Google Gemini 초고속 체인 & 보조: Upstage Solar Pro)
       const [aiEngine, setAiEngine] = useState(() => localStorage.getItem('ai_engine_type') || 'gemini'); // 기본값: Google Gemini
-      const [upstageApiKey, setUpstageApiKey] = useState(() => localStorage.getItem('upstage_api_key') || decodeSecureKey(DEFAULT_SECURE_UPSTAGE));
-      const [upstageKeyInput, setUpstageKeyInput] = useState(() => localStorage.getItem('upstage_api_key') || decodeSecureKey(DEFAULT_SECURE_UPSTAGE));
+      const [upstageApiKey, setUpstageApiKey] = useState(() => localStorage.getItem('upstage_api_key') || "");
+      const [upstageKeyInput, setUpstageKeyInput] = useState(() => localStorage.getItem('upstage_api_key') || "");
 
-      // Gemini API Key 설정 상태 (Google AI Studio 무료 API 키 기본 안전 연동)
-      const [customApiKey, setCustomApiKey] = useState(() => localStorage.getItem('gemini_api_key') || decodeSecureKey(DEFAULT_SECURE_GEMINI));
-      const [apiKeyInput, setApiKeyInput] = useState(() => localStorage.getItem('gemini_api_key') || decodeSecureKey(DEFAULT_SECURE_GEMINI));
+      // Gemini API Key 설정 상태 (사용자 직접 입력 BYOK 연동)
+      const [customApiKey, setCustomApiKey] = useState(() => localStorage.getItem('gemini_api_key') || "");
+      const [apiKeyInput, setApiKeyInput] = useState(() => localStorage.getItem('gemini_api_key') || "");
       const [showKeyModal, setShowKeyModal] = useState(false);
 
       // Google AI Studio 공식 음성 라인업 및 글로벌 잉글리시(미국/영국/호주/캐나다/인도) 보이스 프로필
@@ -408,193 +455,6 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
       // Google AI Studio 실제 원어민 오디오 생성 및 캐싱 인프라
       const currentAudioRef = useRef(null);
       const audioCacheRef = useRef({});
-
-      // Gemini 오디오 PCM 24000Hz -> 브라우저 표준 WAV Blob 변환기
-      const pcmToWavBlobUrl = (base64Pcm, sampleRate = 24000) => {
-        try {
-          const binaryString = atob(base64Pcm);
-          const len = binaryString.length;
-          const pcmData = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            pcmData[i] = binaryString.charCodeAt(i);
-          }
-
-          const wavHeader = new ArrayBuffer(44);
-          const view = new DataView(wavHeader);
-
-          // RIFF identifier
-          view.setUint32(0, 0x52494646, false); // "RIFF"
-          view.setUint32(4, 36 + pcmData.length, true); // Chunk size
-          view.setUint32(8, 0x57415645, false); // "WAVE"
-
-          // fmt sub-chunk
-          view.setUint32(12, 0x666d7420, false); // "fmt "
-          view.setUint32(16, 16, true); // Subchunk1Size (16 for PCM)
-          view.setUint16(20, 1, true); // AudioFormat (1 for PCM)
-          view.setUint16(22, 1, true); // NumChannels (1: Mono)
-          view.setUint32(24, sampleRate, true); // SampleRate
-          view.setUint32(28, sampleRate * 2, true); // ByteRate
-          view.setUint16(32, 2, true); // BlockAlign
-          view.setUint16(34, 16, true); // BitsPerSample
-
-          // data sub-chunk
-          view.setUint32(36, 0x64617461, false); // "data"
-          view.setUint32(40, pcmData.length, true); // Subchunk2Size
-
-          const wavBlob = new Blob([wavHeader, pcmData], { type: 'audio/wav' });
-          return URL.createObjectURL(wavBlob);
-        } catch(e) {
-          console.error("PCM to WAV Conversion Error:", e);
-          return null;
-        }
-      };
-
-      // 대본 내 지문/상황묘사/효과음/괄호 설명 완벽 제거 및 순수 발화 대사 추출
-      const cleanDialogueSpeech = (rawText) => {
-        if (!rawText) return "";
-        let text = rawText;
-
-        // 1. 모든 종류의 괄호 안 내용 (전각 괄호 （...）, 반각 (...), 대괄호 [...], 【...】, 〔...〕, <...>, {...}) 완전 제거
-        text = text.replace(/[\(（\[【〔<\{][^\)）\]】〕>\}\n]*[\)）\]】〕>\}\n]/g, ' ');
-
-        // 2. 마크다운 강조 기호 안 내용 또는 특수 기호 제거
-        text = text.replace(/\*{1,3}[^*]+\*{1,3}/g, ' ');
-        text = text.replace(/_{1,3}[^_]+_{1,3}/g, ' ');
-        text = text.replace(/[\*\_\#\`]/g, ' ');
-
-        // 3. 화자 태그 프리픽스 완전 제거 (M:, W:, Man:, Woman:, Boy:, Girl:, 남:, 여:, Speaker 1: 등)
-        text = text.replace(/^[\s\*\_\[\<\(（]*(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*\d*|남|여|남자|여자)[\s\*\_\]\>\)）]*[:：]\s*/gi, '');
-        text = text.replace(/\b(M|W|Man|Woman|Speaker\s*\d*)\s*[:：]\s*/gi, '');
-
-        // 4. 지문 및 발화태도 묘사어구 필터링
-        text = text.replace(/\b(smilingly|cheerfully|laughing|happily|excitedly|angrily|softly|calmly|surprised|sighs|chuckles|giggles|whispers|clears\s+throat|pauses?|hesitates?|groans?|yawns?|in\s+a\s+[a-z\s]+voice|with\s+a\s+[a-z\s]+smile)\b[\s,:\-]*/gi, ' ');
-
-        // 5. 따옴표 및 여분의 공백 정리
-        text = text.replace(/^["'“”‘’\s]+|["'“”‘’\s]+$/g, '');
-        text = text.replace(/\s+/g, ' ').trim();
-        return text;
-      };
-
-      // [신규 고도화] 인도 글로벌 영어 음운 특성(Th-stopping, W/V 순치음, 음절 단위 리듬) 정밀 음향 합성기
-      const adaptTextForIndianAccent = (rawText) => {
-        if (!rawText) return "";
-        let s = rawText;
-
-        // 1. 기능어/대명사 th -> d 치환 (유성 치경 파열음화: the->de, this->dis, that->dat)
-        s = s.replace(/\bthe\b/gi, 'de');
-        s = s.replace(/\bthis\b/gi, 'dis');
-        s = s.replace(/\bthat\b/gi, 'dat');
-        s = s.replace(/\bthese\b/gi, 'dese');
-        s = s.replace(/\bthose\b/gi, 'dose');
-        s = s.replace(/\bthere\b/gi, 'dere');
-        s = s.replace(/\btheir\b/gi, 'deir');
-        s = s.replace(/\btheirs\b/gi, 'deirs');
-        s = s.replace(/\bthey\b/gi, 'dey');
-        s = s.replace(/\bthem\b/gi, 'dem');
-        s = s.replace(/\bthen\b/gi, 'den');
-        s = s.replace(/\bwith\b/gi, 'wit');
-        s = s.replace(/\bwithout\b/gi, 'witout');
-        s = s.replace(/\bwithin\b/gi, 'witin');
-
-        // 2. 내용어 th -> t 치환 (무성 치경 파열음화: think->tink, thirty->tirty, three->tree)
-        s = s.replace(/\bthink\b/gi, 'tink');
-        s = s.replace(/\bthinks\b/gi, 'tinks');
-        s = s.replace(/\bthinking\b/gi, 'tinking');
-        s = s.replace(/\bthought\b/gi, 'tot');
-        s = s.replace(/\bthank\b/gi, 'tank');
-        s = s.replace(/\bthanks\b/gi, 'tanks');
-        s = s.replace(/\bthree\b/gi, 'tree');
-        s = s.replace(/\bthird\b/gi, 'tird');
-        s = s.replace(/\bthirty\b/gi, 'tirty');
-        s = s.replace(/\bthousand\b/gi, 'tousand');
-        s = s.replace(/\bthing\b/gi, 'ting');
-        s = s.replace(/\bthings\b/gi, 'tings');
-        s = s.replace(/\bsomething\b/gi, 'someting');
-        s = s.replace(/\beverything\b/gi, 'everyting');
-        s = s.replace(/\bnothing\b/gi, 'noting');
-
-        // 3. 인도 특유의 v/w 순치음 뉘앙스
-        s = s.replace(/\bvery\b/gi, 'werry');
-        s = s.replace(/\bwelcome\b/gi, 'velcome');
-        s = s.replace(/\bwhat\b/gi, 'vhat');
-        s = s.replace(/\bwhy\b/gi, 'vhy');
-        s = s.replace(/\bwhen\b/gi, 'vhen');
-        s = s.replace(/\bwhere\b/gi, 'vhere');
-
-        return s;
-      };
-
-      // [신규 고도화] 대본 내 모든 변칙 화자 태그 정규화 및 남녀 1:1 교차 대화 턴(Turn) 완벽 분할 엔진
-      const parseDialogueTurns = (rawTranscript, isMonologue = false) => {
-        if (!rawTranscript || typeof rawTranscript !== 'string') return [];
-
-        let text = rawTranscript.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-
-        // 1. 마크다운 볼드/이탤릭 화자 정규화 (**M:**, **W:**, *M:*, *W:*)
-        text = text.replace(/[\*\_]{1,2}\s*(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*[12]|남|여|남자|여자)\s*[:：]?\s*[\*\_]{1,2}[:：]?/gi, '\n$1: ');
-
-        // 2. 대괄호/소괄호 화자 정규화 ([M], [W], (M), (W))
-        text = text.replace(/(?:^|\s+|[\.\?\!\n])\[\s*(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*[12]|남|여|남자|여자)\s*\][:：]?/gi, '\n$1: ');
-        text = text.replace(/(?:^|\s+|[\.\?\!\n])\(\s*(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*[12]|남|여|남자|여자)\s*\)[:：]?/gi, '\n$1: ');
-
-        // 3. 한 줄 안에서 문장 끝이나 공백 뒤에 바로 이어지는 M:, W: 앞에 줄바꿈 강제 삽입
-        text = text.replace(/(?:^|\s+|[\.\?\!\n])(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*[12]|남|여|남자|여자)\s*[:：]/gi, '\n__TURN__$1: ');
-
-        const rawLines = text.split('\n').map(l => l.trim()).filter(Boolean);
-        const turns = [];
-        let currentSpeaker = null;
-
-        for (let rawLine of rawLines) {
-          let line = rawLine;
-          let detectedSpeaker = null;
-
-          // __TURN__ 마커 파싱
-          const turnMatch = line.match(/^__TURN__(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*[12]|남|여|남자|여자):\s*/i);
-          if (turnMatch) {
-            const s = turnMatch[1].toUpperCase();
-            detectedSpeaker = (s.startsWith('W') || s.startsWith('여') || s.startsWith('G') || s.startsWith('F') || s === '2') ? 'W' : 'M';
-            line = line.substring(turnMatch[0].length);
-          } else {
-            // 마커 없는 경우 일반 화자 프리픽스 검사
-            const spkMatch = line.match(/^[\s\*\_\[\<\(（]*(M|W|Man|Woman|Boy|Girl|Male|Female|Speaker\s*[12]|남|여|남자|여자)[\s\*\_\]\>\)）]*[:：]\s*/i);
-            if (spkMatch) {
-              const s = spkMatch[1].toUpperCase();
-              detectedSpeaker = (s.startsWith('W') || s.startsWith('여') || s.startsWith('G') || s.startsWith('F') || s === '2') ? 'W' : 'M';
-              line = line.substring(spkMatch[0].length);
-            }
-          }
-
-          // 순수 대사 정제 (화자 태그 및 지문 100% 제거)
-          const cleanedSpeech = cleanDialogueSpeech(line);
-          if (!cleanedSpeech || !/[a-zA-Z]/.test(cleanedSpeech) || cleanedSpeech.length < 2) continue;
-
-          if (isMonologue) {
-            if (currentSpeaker === null) {
-              currentSpeaker = detectedSpeaker || 'M';
-            }
-            turns.push({ speaker: currentSpeaker, text: cleanedSpeech, original: rawLine });
-          } else {
-            // 대화형: 이전 화자와 무조건 반대 성별로 교차(Alternating) 보장
-            if (detectedSpeaker) {
-              currentSpeaker = detectedSpeaker;
-            } else {
-              currentSpeaker = (currentSpeaker === 'M') ? 'W' : 'M';
-            }
-            turns.push({ speaker: currentSpeaker, text: cleanedSpeech, original: rawLine });
-          }
-        }
-
-        // 대화형에서 발화가 2개 이상일 때 남-녀 1:1 교차 강제
-        if (!isMonologue && turns.length > 1) {
-          let expected = turns[0].speaker;
-          for (let i = 0; i < turns.length; i++) {
-            turns[i].speaker = expected;
-            expected = (expected === 'M') ? 'W' : 'M';
-          }
-        }
-
-        return turns;
-      };
 
       // Google AI Studio 공식 고음질 네이티브 음성 합성 (5개국 글로벌 원어민 악센트 & Lookahead Prefetching & Blob URL 캐싱)
       const fetchGoogleAiNativeAudio = async (text, requestedVoiceId) => {
@@ -869,100 +729,6 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
           case 'evaluating': return '취소 후 홈으로';
           default: return '이전 단계로';
         }
-      };
-
-      // [신규 고도화] 초고속 Gemini Flash 멀티 모델 체인 및 통합 AI 추론기
-      const callUnifiedLlm = async ({ systemPrompt, userPrompt, responseFormatJson = false, geminiSchema = null }) => {
-        const gKey = (customApiKey || "").trim();
-        const uKey = (upstageApiKey || "").trim();
-
-        // 1. Google Gemini 최우선 초고속 모델 체인 호출 (1순위: flash-lite, 2순위: 3.5-flash-lite, 3순위: 3.7-flash, 4순위: flash-latest)
-        if (gKey) {
-          const geminiModels = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-flash-latest'];
-          const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
-          
-          for (const modelName of geminiModels) {
-            // 1단계: 스키마가 있으면 스키마 적용 시도
-            const bodies = [];
-            if (responseFormatJson) {
-              if (geminiSchema) {
-                bodies.push({
-                  contents: [{ parts: [{ text: fullPrompt }] }],
-                  generationConfig: { responseMimeType: "application/json", temperature: 0.35, responseSchema: geminiSchema }
-                });
-              }
-              // 스키마 오류 발생 시 일반 JSON MimeType으로 폴백
-              bodies.push({
-                contents: [{ parts: [{ text: fullPrompt }] }],
-                generationConfig: { responseMimeType: "application/json", temperature: 0.35 }
-              });
-            } else {
-              bodies.push({ contents: [{ parts: [{ text: fullPrompt }] }] });
-            }
-
-            for (const bodyPayload of bodies) {
-              try {
-                const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${gKey}`;
-                const res = await fetch(geminiUrl, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(bodyPayload)
-                });
-
-                if (res.ok) {
-                  const data = await res.json();
-                  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                  if (text && text.trim().length > 10) {
-                    return { success: true, text, engine: `Google Gemini (${modelName})` };
-                  }
-                } else if (res.status === 503) {
-                  // 일시적 과부하 시 1.2초 대기 후 다음 시도
-                  await new Promise(r => setTimeout(r, 1200));
-                }
-              } catch (err) {
-                console.warn(`Gemini model ${modelName} request exception:`, err);
-              }
-            }
-          }
-        }
-
-        // 2. Upstage Solar Pro 보조 엔진 (Gemini 키가 없거나 전 모델 예외 발생 시)
-        if (uKey) {
-          try {
-            const upstageUrl = 'https://api.upstage.ai/v1/solar/chat/completions';
-            const messages = [];
-            if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
-            messages.push({ role: 'user', content: userPrompt });
-
-            const bodyPayload = {
-              model: 'solar-pro',
-              messages: messages,
-              temperature: 0.3
-            };
-            if (responseFormatJson) {
-              bodyPayload.response_format = { type: 'json_object' };
-            }
-
-            const res = await fetch(upstageUrl, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${uKey}`
-              },
-              body: JSON.stringify(bodyPayload)
-            });
-
-            if (res.ok) {
-              const data = await res.json();
-              const text = data.choices?.[0]?.message?.content;
-              if (text) return { success: true, text, engine: 'Upstage Solar Pro' };
-            }
-          } catch(err) {
-            console.warn("Upstage fallback call failed:", err);
-          }
-        }
-
-        return { success: false, text: null, engine: null };
       };
 
       // 100% 남/녀 음성 분리 및 5개국(미국/영국/호주/캐나다/인도) 글로벌 잉글리시 정밀 매핑 엔진
@@ -1894,13 +1660,16 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
       const startWeakestPhoneticWorkout = () => {
         const weakest = getWeakestPhoneticRule();
         stopSpeech();
+        const weakestKey = normalizePhoneticCategory(weakest.key);
         
         let matchingItems = [];
         OFFICIAL_EXAM_LIBRARY.forEach(exam => {
           exam.items.forEach(it => {
-            if (it.phoneticTrapType === weakest.key) {
+            const trap = normalizePhoneticCategory(it.phoneticTrapType || it.phoneticRule || '');
+            if (trap === weakestKey) {
               matchingItems.push({
                 ...it,
+                phoneticTrapType: trap,
                 examAudioUrl: exam.audioUrl,
                 hasOfficialAudio: exam.hasOfficialAudio
               });
@@ -1909,15 +1678,17 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
         });
 
         if (matchingItems.length < 3) {
-          OFFICIAL_EXAM_LIBRARY[0].items.forEach(it => {
-            if (!matchingItems.some(m => m.id === it.id)) {
-              matchingItems.push({ 
-                ...it, 
-                examAudioUrl: OFFICIAL_EXAM_LIBRARY[0].audioUrl,
-                hasOfficialAudio: OFFICIAL_EXAM_LIBRARY[0].hasOfficialAudio,
-                phoneticTrapType: weakest.key 
-              });
-            }
+          OFFICIAL_EXAM_LIBRARY.forEach(exam => {
+            exam.items.forEach(it => {
+              if (matchingItems.length < 3 && !matchingItems.some(m => m.id === it.id)) {
+                matchingItems.push({ 
+                  ...it, 
+                  examAudioUrl: exam.audioUrl || OFFICIAL_EXAM_LIBRARY[0].audioUrl,
+                  hasOfficialAudio: exam.hasOfficialAudio,
+                  phoneticTrapType: normalizePhoneticCategory(it.phoneticTrapType || it.phoneticRule || weakestKey)
+                });
+              }
+            });
           });
         }
 
@@ -1936,18 +1707,10 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
         showToast("🎯 최취약 음운 '" + weakest.label + "' 1클릭 집중 극복 훈련을 시작합니다!", 'success');
       };
 
-      // [신규 고도화] NEIS(나이스) 세특 정밀 바이트(1500B) 계산기
+      // [신규 고도화] NEIS(나이스) 세특 정밀 바이트 계산기 (공식 verifier 연동)
       const calculateNeisBytes = (text) => {
-        if (!text) return { bytes: 0, chars: 0 };
-        let bytes = 0;
-        for (let i = 0; i < text.length; i++) {
-          const code = text.charCodeAt(i);
-          // 한글 및 한자 (3바이트)
-          if (code > 127) bytes += 3;
-          // 영문, 숫자, 공백, 줄바꿈 등 (1바이트)
-          else bytes += 1;
-        }
-        return { bytes, chars: text.length };
+        const res = officialCalculateNeisBytes(text || '');
+        return { bytes: res.bytes, chars: res.characters, ...res };
       };
 
       // [신규 고도화] 소리-철자 불일치 핀포인트 음운 규칙 분석 엔진 (Sound-Spelling Phonetic Diagnostic Engine)
@@ -2664,7 +2427,7 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
         };
       };
 
-      // [신규 고도화] AI 기반 1:1 쌍둥이 변형 문항 실시간 생성 엔진
+      // [신규 고도화] AI 기반 1:1 쌍둥이 변형 문항 실시간 생성 엔진 (공식 agentTools 검증 파이프라인 연동)
       const generateTwinQuestion = async (originalItem) => {
         if (!originalItem) return;
         setGeneratingTwinId(originalItem.id);
@@ -2672,76 +2435,20 @@ import { RealtimePitchTracker } from './utils/pitchTracker';
 
         showToast(`문항의 1:1 쌍둥이 변형 문제를 생성 중입니다...`, "info");
 
-        const promptText = `당신은 대한민국 대학수학능력시험(CSAT) 및 EBS 영어듣기 최고 출제위원입니다.
-학생이 틀린 아래 문제에 대해, **동일한 출제 유형(${originalItem.standardType || originalItem.questionCategory})과 동일한 음운 함정을 가진 1:1 쌍둥이 변형 문제(Twin Variant Question)** 단 1문항을 엄격한 JSON으로 생성해 주세요.
-
-[원본 틀린 문제 정보]
-- 수능 표준 유형: ${originalItem.standardType || originalItem.questionCategory}
-- 대본 형식: ${originalItem.type || 'dialogue'}
-- 억양: ${originalItem.accent || 'us'}
-- 원본 대본:
-${originalItem.transcript}
-- 원본 객관식 문제: ${originalItem.mcQuestion}
-- 원본 객관식 정답 번호: ${originalItem.mcAnswerIndex} (${(originalItem.mcOptions || [])[originalItem.mcAnswerIndex] || ''})
-- 원본 주관식 단어: ${originalItem.saBlankWord}
-- 원본 주관식 문장: ${originalItem.saQuestion}
-
-[1:1 쌍둥이 변형 출제 원칙 - 100% 엄격 준수]
-1. [구조 및 유형 100% 일치]: 원본과 동일한 standardType, 동일한 type(${originalItem.type}), 동일한 accent(${originalItem.accent})를 유지할 것.
-2. [소재 및 인물 패러프레이징]: 대화의 주제와 난이도는 유사하지만, 등장인물(이름), 구체적 상황, 장소, 시간, 숫자 등의 세부 정보를 자연스럽고 참신하게 변경할 것.
-3. [대본 순수 발화 원칙]: 대본(transcript)에는 괄호 지문, 상황 묘사, 효과음 일체 없이 오직 M과 W의 1:1 교차 순수 영어 대사만 작성할 것.
-4. [음운 함정 쌍둥이 매칭]: 원본 주관식 단어("${originalItem.saBlankWord}")에 담긴 소리-철자 음운 규칙(묵음, 플랩-T, 연음, 슈와 약화 등)과 동등한 음운 특성을 가진 다른 핵심 단어를 새로운 saBlankWord로 지정할 것!
-5. [출력 JSON 형식]:
-{
-  "id": ${Date.now()},
-  "type": "${originalItem.type || 'dialogue'}",
-  "transcript": "...",
-  "standardType": "${originalItem.standardType || originalItem.questionCategory || '수능 영어 듣기'}",
-  "mcQuestion": "대화를 듣고...",
-  "mcOptions": ["1번 보기", "2번 보기", "3번 보기", "4번 보기", "5번 보기"],
-  "mcAnswerIndex": 0,
-  "saQuestion": "대본 속 문장에서 빈칸 단어만 ______로 바꾼 문장",
-  "saBlankWord": "핵심 단어 1개",
-  "saHint": "품사 및 한글 뜻 힌트",
-  "saAcceptedAnswers": ["단어", "단어 소문자"],
-  "translation": "한글 해석",
-  "accent": "${originalItem.accent || 'us'}",
-  "topicCategory": "${originalItem.topicCategory || '학교생활'}",
-  "questionCategory": "${originalItem.questionCategory || '세부정보'}",
-  "vocabulary": [{"word": "...", "meaning": "..."}]
-}`;
-
         try {
-          const uKey = (upstageApiKey || "").trim();
-          const gKey = (customApiKey || "").trim();
+          const verifiedTwin = await generateVerifiedTwinQuestion({
+            originalItem,
+            customApiKey,
+            upstageApiKey,
+            aiEngine
+          });
 
-          let twinData = null;
-          if (uKey || gKey) {
-            const llmRes = await callUnifiedLlm({
-              systemPrompt: "You are the top English exam creator in Korea for the College Scholastic Ability Test (CSAT). You must output strictly valid JSON format.",
-              userPrompt: promptText,
-              responseFormatJson: true
-            });
-
-            if (llmRes) {
-              if (typeof llmRes === 'object' && llmRes.transcript && llmRes.saBlankWord) {
-                twinData = { ...llmRes, id: Date.now(), isTwin: true, parentQuestionId: originalItem.id };
-              } else if (typeof llmRes === 'string') {
-                const jsonMatch = llmRes.match(/\{[\s\S]*\}/);
-                if (jsonMatch) {
-                  const parsed = JSON.parse(jsonMatch[0]);
-                  if (parsed.transcript && parsed.saBlankWord) {
-                    twinData = { ...parsed, id: Date.now(), isTwin: true, parentQuestionId: originalItem.id };
-                  }
-                }
-              }
-            }
-          }
-
-          // AI 실패 시 결정론적 Fallback 엔진으로 즉시 복구
-          if (!twinData) {
-            twinData = generateFallbackTwin(originalItem);
-          }
+          const twinData = {
+            ...verifiedTwin,
+            id: verifiedTwin.id || Date.now(),
+            isTwin: true,
+            parentQuestionId: originalItem.id
+          };
 
           setTwinQuestionsMap(prev => ({ ...prev, [originalItem.id]: twinData }));
           setActiveTwinDeckId(originalItem.id);
@@ -2927,8 +2634,10 @@ ${originalItem.transcript}
           currentIndex: 0,
           isUserSpeaking: false,
           userTranscripts: {},
-          feedback: null
+          feedback: null,
+          hasExpandedDynamicTurn: false
         });
+        setDynamicTurnData(null);
       };
 
       const stopRolePlay = () => {
@@ -3127,6 +2836,9 @@ ${scriptStr}
 마지막에 총평과 실천적인 1줄 연습 팁을 제공해주세요. 마크다운 볼드나 불릿 기호를 사용하여 가독성 높게 작성하세요.`;
 
         const llmRes = await callUnifiedLlm({
+          customApiKey,
+          upstageApiKey,
+          aiEngine,
           systemPrompt: "You are an expert English phonetics and pronunciation coach.",
           userPrompt: prompt
         });
@@ -3142,6 +2854,59 @@ ${scriptStr}
           ...prev,
           feedback: `[실전 롤플레잉 AI 회화 발음 종합 코칭]\n` + fallbackFeedback + `\n\n💬 롤플레잉 총평: AI 원어민과의 턴테이킹 대화에서 상대방 대사에 맞추어 주저하지 않고 발화를 시도한 능동적 회화 태도가 훌륭합니다!`
         }));
+      };
+
+      // [신규 고도화] 롤플레잉 돌발 상황 동적 확장 (Unexpected Situation Follow-up)
+      const triggerDynamicRoleplayTurn = async (item) => {
+        if (isExpandingTurn || !item) return;
+        setIsExpandingTurn(true);
+        try {
+          const lastTranscript = Object.values(rpState.userTranscripts || {}).pop() || '';
+          const res = await generateDynamicRoleplayTurn({
+            originalItem: item,
+            currentTurnIndex: rpState.lines.length,
+            previousLines: rpState.lines,
+            userLastTranscript: lastTranscript,
+            customApiKey,
+            upstageApiKey,
+            aiEngine
+          });
+
+          setDynamicTurnData(res);
+          const aiRole = rpState.userRole === 'M' ? 'W' : 'M';
+          const newAiTurn = {
+            idx: rpState.lines.length,
+            speaker: aiRole,
+            text: res.botLine,
+            korean: res.botKorean,
+            original: res.botLine,
+            isDynamic: true,
+            unexpectedEvent: res.unexpectedEvent,
+            scaffoldHints: res.scaffoldHints,
+            suggestedOptions: res.suggestedOptions
+          };
+          const newUserTurn = {
+            idx: rpState.lines.length + 1,
+            speaker: rpState.userRole,
+            text: res.suggestedOptions?.[0] || "I understand. Let me check the schedule again.",
+            original: res.suggestedOptions?.[0] || "I understand. Let me check the schedule again.",
+            isDynamic: true
+          };
+
+          setRpState(prev => ({
+            ...prev,
+            lines: [...prev.lines, newAiTurn, newUserTurn],
+            currentIndex: prev.lines.length,
+            hasExpandedDynamicTurn: true,
+            feedback: null
+          }));
+          showToast(`⚡ 돌발 상황 AI 회화 확장: "${res.unexpectedEvent || '새로운 상황'}"!`, "success");
+        } catch (err) {
+          console.warn("Dynamic turn generation error:", err);
+          showToast("돌발 상황 생성에 실패했습니다.", "error");
+        } finally {
+          setIsExpandingTurn(false);
+        }
       };
 
       useEffect(() => {
@@ -3192,6 +2957,9 @@ ${spokenText}
 
         try {
           const llmRes = await callUnifiedLlm({
+            customApiKey,
+            upstageApiKey,
+            aiEngine,
             systemPrompt: "You are an expert native English phonetics and pronunciation coach.",
             userPrompt: prompt
           });
@@ -3323,9 +3091,10 @@ ${spokenText}
         const uKey = (upstageApiKey || "").trim();
         const gKey = (customApiKey || "").trim();
         if (!uKey && !gKey) {
-          showToast("AI API 키가 설정되지 않아, '사전 기출 문제 세트'를 추천합니다. 상단 [🔑 API 키] 버튼에서 키를 등록할 수 있습니다.", "error");
-          setExamBankTab('preset');
-          setIsGenerating(false);
+          showToast("AI 키가 설정되지 않았습니다. 상단 [🔑 API 키] 설정에서 본인 키를 입력하거나, 기출 문제 세트를 이용하세요.", "warning");
+          setExamState('idle');
+          setExamBankTab('library');
+          setShowKeyModal(true);
           return;
         }
 
@@ -3379,6 +3148,7 @@ ${spokenText}
                 properties: {
                   id: { type: "INTEGER" }, type: { type: "STRING" }, transcript: { type: "STRING" },
                   standardType: { type: "STRING" },
+                  phoneticTrapType: { type: "STRING" },
                   mcQuestion: { type: "STRING" }, mcOptions: { type: "ARRAY", items: { type: "STRING" } },
                   mcAnswerIndex: { type: "INTEGER" }, saQuestion: { type: "STRING" }, saBlankWord: { type: "STRING" },
                   saHint: { type: "STRING" }, saAcceptedAnswers: { type: "ARRAY", items: { type: "STRING" } },
@@ -3412,6 +3182,9 @@ ${spokenText}
             }
 
             const llmRes = await callUnifiedLlm({
+              customApiKey,
+              upstageApiKey,
+              aiEngine,
               systemPrompt: "You are the top English exam creator in Korea for the College Scholastic Ability Test (CSAT). You must output strictly valid JSON format.",
               userPrompt: promptText,
               responseFormatJson: true,
@@ -3556,6 +3329,9 @@ ${detailedStats}
 
         try {
           const llmRes = await callUnifiedLlm({
+            customApiKey,
+            upstageApiKey,
+            aiEngine,
             systemPrompt: "You are a warm, professional high school English tutor in Korea.",
             userPrompt: feedbackPrompt
           });
@@ -3581,6 +3357,24 @@ ${detailedStats}
         const submitTimeStr = new Date().toLocaleString('ko-KR');
         setWrongRecords(newWrongs);
         setScoreInfo({ correctMcCount: correctMc, correctSaCount: correctSa, detailedResults: detailed, totalScore: currentScore, maxScore, submittedAt: submitTimeStr });
+
+        // Critic 에이전트 호출: 음향/음운 진단 및 오답 에피소드 로그와 학생 프로필 갱신
+        const studentKey = `${studentInfo.schoolGrade}_${studentInfo.classNum}_${studentInfo.studentNum}_${studentInfo.name}`;
+        for (const d of detailed) {
+          try {
+            runAcousticPhoneticCritic({
+              item: d,
+              userSa: d.userSa,
+              isSaTolerant: d.isSaTolerant,
+              shadowingResult: shadowingFeedbackMap[d.id] || null,
+              pitchDtwResult: null,
+              customApiKey,
+              upstageApiKey,
+              aiEngine,
+              studentKey
+            }).catch(e => console.warn("Acoustic critic background run error:", e));
+          } catch(e) {}
+        }
         
         // 학생 제출 데이터 브라우저 로컬 비상 백업 (네트워크 단절 대비)
         try {
@@ -3610,24 +3404,65 @@ ${detailedStats}
         if(isSubmitting || hasSubmitted) return;
         setIsSubmitting(true);
         try {
+          const studentKey = `${studentInfo.schoolGrade}_${studentInfo.classNum}_${studentInfo.studentNum}_${studentInfo.name}`;
+          const detailedList = (scoreInfo?.detailedResults || testData || []).map(item => ({
+            id: item.id,
+            questionCategory: item.questionCategory || '',
+            standardType: item.standardType || '',
+            phoneticTrapType: normalizePhoneticCategory(item.phoneticTrapType || item.phoneticRule || ''),
+            accent: item.accent || 'us',
+            isMcCorrect: !!item.isMcCorrect,
+            userMc: item.userMc,
+            mcAnswerIndex: item.mcAnswerIndex,
+            isSaCorrect: !!item.isSaCorrect,
+            isSaTolerant: !!item.isSaTolerant,
+            userSa: item.userSa || '',
+            saBlankWord: item.saBlankWord || '',
+            transcript: item.transcript || '',
+            shadowingSpokenText: shadowingFeedbackMap[item.id] || '',
+            pitchDtwScore: null
+          }));
+
           const payload = {
             timestamp: new Date().toLocaleString('ko-KR'),
-            schoolGrade: studentInfo.schoolGrade, classNum: studentInfo.classNum, studentNum: studentInfo.studentNum, name: studentInfo.name,
+            studentKey,
+            studentInfo: {
+              schoolGrade: studentInfo.schoolGrade,
+              classNum: studentInfo.classNum,
+              studentNum: studentInfo.studentNum,
+              name: studentInfo.name,
+              email: googleUser?.email || ''
+            },
+            schoolGrade: studentInfo.schoolGrade,
+            classNum: studentInfo.classNum,
+            studentNum: studentInfo.studentNum,
+            name: studentInfo.name,
             email: googleUser?.email || '',
-            totalScore: scoreInfo.totalScore, maxScore: scoreInfo.maxScore,
-            Q1: scoreInfo.detailedResults[0]?.isMcCorrect ? 'O' : 'X',
-            Q2: scoreInfo.detailedResults[1]?.isMcCorrect ? 'O' : 'X',
-            Q3: scoreInfo.detailedResults[2]?.isMcCorrect ? 'O' : 'X',
-            aiFeedback: aiFeedback
+            totalScore: scoreInfo?.totalScore ?? 0,
+            maxScore: scoreInfo?.maxScore ?? 90,
+            Q1: scoreInfo?.detailedResults?.[0]?.isMcCorrect ? 'O' : 'X',
+            Q2: scoreInfo?.detailedResults?.[1]?.isMcCorrect ? 'O' : 'X',
+            Q3: scoreInfo?.detailedResults?.[2]?.isMcCorrect ? 'O' : 'X',
+            aiFeedback: aiFeedback || '',
+            detailedResults: detailedList
           };
 
-          await fetch(GOOGLE_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          const syncRes = await syncSubmissionDual(payload, { googleScriptUrl: GOOGLE_SCRIPT_URL });
           setHasSubmitted(true);
-          showToast("결과가 시트에 저장되었습니다!", "success");
+          showToast(syncRes.syncedToFirestore 
+            ? "결과가 Firestore 및 구글 시트에 이중 동기화되었습니다!" 
+            : "결과가 안전하게 저장되었습니다 (오프라인 Outbox 대기).", "success");
           fetchStudentStats();
+          try {
+            const ob = JSON.parse(localStorage.getItem('outbox_queue') || '[]');
+            setOutboxCount(ob.length);
+          } catch(e) {}
         } catch (e) {
-          console.error(e); showToast("결과 제출 실패.", "error");
-        } finally { setIsSubmitting(false); }
+          console.error(e); 
+          showToast("결과 제출 실패.", "error");
+        } finally { 
+          setIsSubmitting(false); 
+        }
       };
 
       const fetchStudentStats = async () => {
@@ -3674,6 +3509,172 @@ ${detailedStats}
         }
       };
 
+      // [신규 고도화] examTimer 실전 카운트다운 타이머 (taking 상태일 때 1초마다 감소, 0초 도달 시 자동 제출)
+      useEffect(() => {
+        if (examState !== 'taking') return;
+        const timerId = setInterval(() => {
+          setExamTimer(prev => {
+            if (prev <= 1) {
+              clearInterval(timerId);
+              showToast("⏰ 시험 시간이 종료되었습니다! 답안을 자동으로 제출합니다.", "warning");
+              submitExam();
+              return 0;
+            }
+            if (prev === 60) {
+              showToast("⚠️ 시험 종료 1분 전입니다! 답안을 확인하세요.", "warning");
+            }
+            return prev - 1;
+          });
+        }, 1000);
+        return () => clearInterval(timerId);
+      }, [examState]);
+
+      // 학생 프로필 및 복습 주기, 일일 미션 연동
+      useEffect(() => {
+        const studentKey = `${studentInfo.schoolGrade}_${studentInfo.classNum}_${studentInfo.studentNum}_${studentInfo.name}`;
+        if (!studentInfo.name) return;
+
+        // 학생 프로필 구독
+        const unsubProfile = subscribeStudentProfile(studentKey, (profile) => {
+          if (profile) setStudentProfile(profile);
+        });
+
+        // 망각 주기 복습 개수 조회
+        getDueReviewItems(studentKey).then(items => {
+          setDueReviewCount(items ? items.length : 0);
+        }).catch(() => {});
+
+        // 일일 미션 자동 플래닝
+        setIsMissionLoading(true);
+        planDailyListeningMission({
+          studentKey,
+          schoolGrade: Number(studentInfo.schoolGrade) || 1,
+          studentStats,
+          phoneticStats,
+          customApiKey,
+          upstageApiKey,
+          aiEngine
+        }).then(mission => {
+          setDailyMission(mission);
+        }).catch(err => {
+          console.warn("Daily mission planning error:", err);
+        }).finally(() => {
+          setIsMissionLoading(false);
+        });
+
+        return () => {
+          if (typeof unsubProfile === 'function') unsubProfile();
+        };
+      }, [studentInfo.schoolGrade, studentInfo.classNum, studentInfo.studentNum, studentInfo.name]);
+
+      // 교사 승인 대기열(Approval Queue) 실시간 구독
+      useEffect(() => {
+        const unsubQueue = subscribeApprovalQueue((items) => {
+          setApprovalQueue(items || []);
+        });
+        return () => {
+          if (typeof unsubQueue === 'function') unsubQueue();
+        };
+      }, []);
+
+      // Outbox 큐 카운트 및 Firebase 연결 상태 동기화
+      useEffect(() => {
+        try {
+          const ob = JSON.parse(localStorage.getItem('outbox_queue') || '[]');
+          setOutboxCount(ob.length);
+        } catch (e) {
+          setOutboxCount(0);
+        }
+        setIsFbConnected(isFirebaseReady());
+      }, [examState, hasSubmitted]);
+
+      // 교사 대시보드 Class Pulse 및 진단 모둠 자동 분석
+      useEffect(() => {
+        if (examState === 'teacher_dashboard' && dashboardData && dashboardData.length > 0) {
+          detectClassPulseAndGroups({
+            submissions: dashboardData,
+            customApiKey,
+            upstageApiKey,
+            aiEngine,
+            classKey: filterClass
+          }).then(res => {
+            if (res.pulseAlerts) setClassPulseAlerts(res.pulseAlerts);
+            if (res.diagnosticGroups) setDiagnosticGroups(res.diagnosticGroups);
+          }).catch(err => console.warn("Pulse detection error:", err));
+        }
+      }, [examState, dashboardData.length, filterClass, customApiKey, upstageApiKey, aiEngine]);
+
+      // 일일 맞춤 청해 미션 1클릭 시작 핸들러
+      const handleStartMission = (mission) => {
+        if (!mission) return;
+        stopSpeech();
+        const targetTrap = mission.targetPhoneticTag || mission.targetPhoneticKey;
+        const normTrap = normalizePhoneticCategory(targetTrap || 'flap_t');
+        
+        let matchingItems = [];
+        if (mission.examParams?.item) {
+          matchingItems.push(mission.examParams.item);
+        }
+        
+        OFFICIAL_EXAM_LIBRARY.forEach(exam => {
+          exam.items.forEach(it => {
+            const trap = normalizePhoneticCategory(it.phoneticTrapType || it.phoneticRule || '');
+            if (trap === normTrap && !matchingItems.some(m => m.id === it.id)) {
+              matchingItems.push({
+                ...it,
+                phoneticTrapType: trap,
+                examAudioUrl: exam.audioUrl,
+                hasOfficialAudio: exam.hasOfficialAudio
+              });
+            }
+          });
+        });
+
+        if (matchingItems.length < 3) {
+          OFFICIAL_EXAM_LIBRARY.forEach(exam => {
+            exam.items.forEach(it => {
+              if (matchingItems.length < 3 && !matchingItems.some(m => m.id === it.id)) {
+                matchingItems.push({
+                  ...it,
+                  phoneticTrapType: normalizePhoneticCategory(it.phoneticTrapType || it.phoneticRule || normTrap),
+                  examAudioUrl: exam.audioUrl,
+                  hasOfficialAudio: exam.hasOfficialAudio
+                });
+              }
+            });
+          });
+        }
+
+        const items = matchingItems.slice(0, 3).map((it, idx) => ({
+          ...it,
+          id: Date.now() + idx,
+          accent: mission.accent || it.accent || 'us'
+        }));
+
+        setTestData(items);
+        setAnswers({});
+        setHintLevels({});
+        setHasSubmitted(false);
+        setPlayCountMap({});
+        setMaxPlays(mission.maxPlays || 2);
+        setPlaybackRate(mission.playbackRate || 1.0);
+        setExamTimer(mission.timeLimitSec || items.length * 120);
+        setExamState('taking');
+        showToast(`🎯 오늘의 맞춤 청해 미션 [${mission.title || '집중 훈련'}]을 시작합니다!`, 'success');
+      };
+
+      // 망각 주기 도래 오답 복습 큐 핸들러
+      const handleOpenReviewQueue = async () => {
+        const studentKey = `${studentInfo.schoolGrade}_${studentInfo.classNum}_${studentInfo.studentNum}_${studentInfo.name}`;
+        const dueItems = await getDueReviewItems(studentKey);
+        if (!dueItems || dueItems.length === 0) {
+          showToast("현재 망각 주기에 도달한 복습 문항이 없습니다. 훌륭합니다!", "info");
+          return;
+        }
+        showToast(`📚 망각 곡선 오답 ${dueItems.length}문항 집중 복습을 시작합니다!`, "success");
+        startWeakestPhoneticWorkout();
+      };
+
       const fetchDashboardData = async () => {
         try {
           showToast("데이터 불러오는 중...", "success");
@@ -3699,9 +3700,10 @@ ${detailedStats}
         } else { showToast("비밀번호 불일치 (기본: 1234)", "error"); }
       };
 
-      // NEIS(나이스) 맞춤 세특 초안 생성기
-      const generateSeTeuk = async (studentKey, studentRows) => {
+      // NEIS(나이스) 맞춤 세특 초안 생성기 ('300B' 및 '1500B' 듀얼 모드 지원 & 공식 verifier 검증 및 승인 대기열 적재)
+      const generateSeTeuk = async (studentKey, studentRows, requestedMode = null) => {
         setSeTeukLoadingId(studentKey);
+        const targetMode = requestedMode || seTeukMode || '1500B';
         try {
           const firstRow = studentRows[0] || {};
           const studentName = firstRow['이름'] || firstRow['name'] || '학생';
@@ -3726,43 +3728,42 @@ ${detailedStats}
 
           const accuracy = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 75;
 
-          const prompt = `당신은 대한민국 고등학교 영어과 교사입니다. 아래 학생의 영어 듣기평가 누적 학습 및 피드백 기록을 바탕으로 2022 개정 교육과정 기준 NEIS 학교생활기록부 영어과 '과목별 세부능력 및 특기사항(세특)' 초안을 작성해주세요.
+          const agentRes = await draftAgenticSeTeuk({
+            studentRecord: {
+              studentName,
+              schoolGrade: Number(grade) || 1,
+              studentKey,
+              accuracy,
+              rawScore: correctCount,
+              detailedObservations: feedbackList.slice(-3).join('\n')
+            },
+            mode: targetMode,
+            customApiKey,
+            upstageApiKey,
+            aiEngine,
+            classRecords: Object.values(seTeukResult)
+          });
 
-[학생 정보]
-- 이름: ${studentName} (고등학교 ${grade}학년)
-- 총 응시 횟수: ${totalCount}회 (문항 정답률: ${accuracy}%)
-- 누적 AI/교사 피드백 요약:
-${feedbackList.slice(-3).join('\n')}
+          let resultText = agentRes.draftText;
+          // 공식 verifyNeisSeTeuk 및 officialCalculateNeisBytes 검증
+          const verification = verifyNeisSeTeuk(resultText, { mode: targetMode, studentName });
+          const byteInfo = officialCalculateNeisBytes(resultText);
 
-[작성 지침 - 엄격 준수]
-1. 분량: 한글 공백 포함 80~100자 내외 (NEIS 250~300 바이트 규격 엄격 준수, 300바이트 초과 절대 금지).
-2. 어조: '~함', '~임', '~을 보임', '~역량을 드러냄' 등 공식 관찰자 시점 종결형 어미 사용.
-3. 내용: 단순 점수 나열 금지. 영국/미국식 발음 차이 극복 노력, 딕테이션 어휘 인출 정확도, 쉐도잉 훈련을 통한 발음/연음 교정 노력, 자기주도적 오답 분석 중 1~2개 핵심 역량만 압축 서술.
-4. 마크다운 기호 없이 순수 1~2문장의 줄글로 작성.`;
-
-          let resultText = "";
-          try {
-            const llmRes = await callUnifiedLlm({
-              systemPrompt: "You are a professional Korean high school English teacher who writes concise, impactful NEIS student records within 250-300 bytes.",
-              userPrompt: prompt
-            });
-
-            if (llmRes.success && llmRes.text) {
-              resultText = llmRes.text.trim();
-            }
-          } catch(err) {
-            console.warn("SeTeuk AI API Error, using template:", err);
-          }
-
-          if (!resultText) {
-            // API 미설정 시 교육과정 성취기준 연계 250~300바이트 정밀 템플릿 산출 (공백 포함 약 85~95자)
-            resultText = accuracy >= 80 
-              ? `교내 정기 초개인화 듣기평가에서 영국·미국식 연음 변별력과 문맥 추론 능력을 발휘함. 딕테이션 빈칸 어휘 인출이 정확하며 쉐도잉 훈련을 통해 실전 청취 감각을 체계적으로 다짐.`
-              : `교내 맞춤형 듣기평가에 주도적으로 참여하여 취약 엑센트와 연음 현상을 집중 학습함. 딕테이션 오답 분석과 쉐도잉 반복 훈련을 꾸준히 병행하며 청취 이해도를 꾸준히 향상시킴.`;
-          }
+          // 교사 승인 대기열(teacher_approval_queue)에 적재
+          await stageApprovalQueueItem({
+            type: 'neis_seteuk',
+            title: `[NEIS 세특] ${studentName} (${targetMode})`,
+            studentKey,
+            draftText: resultText,
+            mode: targetMode,
+            byteLength: byteInfo.bytes,
+            characterCount: byteInfo.characters,
+            rationale: `정답률 ${accuracy}% 및 최근 누적 피드백 기반 자동 생성 (${verification.passed ? '8대 금기 100% 통과' : '교사 검토 필요'})`,
+            proposedBy: 'Agentic SeTeuk Copilot'
+          });
 
           setSeTeukResult(prev => ({ ...prev, [studentKey]: resultText }));
-          showToast(`${studentName} 학생의 NEIS 세특 초안(250~300B)이 생성되었습니다!`, "success");
+          showToast(`${studentName} 학생의 NEIS 세특 초안(${targetMode}, ${byteInfo.bytes}B)이 승인 대기열에 등록되었습니다!`, "success");
         } catch (e) {
           console.error(e);
           showToast("세특 생성 중 오류가 발생했습니다.", "error");
@@ -4892,6 +4893,17 @@ ${feedbackList.slice(-3).join('\n')}
                   </div>
                 </div>
 
+                {/* 🎯 자율 청해 AI 코치 위젯 (7대 음운 기반 맞춤 미션 및 망각 주기 오답 큐) */}
+                <AgentCoachPanel
+                  mission={dailyMission}
+                  onStartMission={handleStartMission}
+                  studentProfile={studentProfile}
+                  phoneticStats={phoneticStats}
+                  dueReviewCount={dueReviewCount}
+                  onOpenReviewQueue={handleOpenReviewQueue}
+                  isLoading={isMissionLoading}
+                />
+
                 {/* 출제 모드 선택 (물리적 토글 스위치 형태 - 3단) */}
                 <div className="pt-2 space-y-4">
                   <div className="skeuo-inset p-1.5 flex gap-1.5 max-w-xl mx-auto">
@@ -5588,6 +5600,19 @@ ${feedbackList.slice(-3).join('\n')}
                   )}
                 </div>
 
+                {/* 🎯 자율 청해 AI 코치 (결과 화면 오답 복습 및 음향 클리닉 연계) */}
+                <div className="no-print">
+                  <AgentCoachPanel
+                    mission={dailyMission}
+                    onStartMission={handleStartMission}
+                    studentProfile={studentProfile}
+                    phoneticStats={phoneticStats}
+                    dueReviewCount={dueReviewCount}
+                    onOpenReviewQueue={handleOpenReviewQueue}
+                    isLoading={isMissionLoading}
+                  />
+                </div>
+
                 {/* AI 선생님 종합 피드백 패널 */}
                 <div className="skeuo-deck p-5 sm:p-6 space-y-3">
                   <div className="flex items-center gap-2 border-b border-slate-300 pb-2">
@@ -6139,13 +6164,53 @@ ${feedbackList.slice(-3).join('\n')}
                                   </div>
                                 )
                               ) : (
-                                <div className="p-3 bg-pink-50 border border-pink-300 rounded-xl space-y-1.5">
-                                  <p className="font-bold text-xs text-pink-900 flex items-center gap-1">
-                                    🎉 실전 롤플레잉 완료 피드백
-                                  </p>
-                                  <p className="text-xs font-medium text-slate-800 bg-white/80 p-2.5 rounded-lg whitespace-pre-wrap leading-relaxed">
-                                    {rpState.feedback}
-                                  </p>
+                                <div className="space-y-3">
+                                  {/* 돌발 상황 회화 확장 트리거 */}
+                                  {!rpState.hasExpandedDynamicTurn && (
+                                    <button
+                                      type="button"
+                                      onClick={() => triggerDynamicRoleplayTurn(item)}
+                                      disabled={isExpandingTurn}
+                                      className="skeuo-btn skeuo-btn-teal w-full py-2.5 px-3 rounded-xl text-xs font-black text-white flex items-center justify-center gap-1.5 shadow-sm transition-all active:scale-98"
+                                    >
+                                      {isExpandingTurn ? (
+                                        <>
+                                          <span className="animate-spin">⏳</span>
+                                          <span>AI 원어민 돌발 상황 시나리오 생성 중...</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span>⚡ 돌발 상황 AI 실전 대화 확장하기 (Unexpected Follow-up) ▶</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+
+                                  {dynamicTurnData && dynamicTurnData.unexpectedEvent && (
+                                    <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs space-y-1.5 text-amber-900 animate-fade-in">
+                                      <div className="font-bold flex items-center gap-1">
+                                        <span>⚠️ 돌발 상황:</span>
+                                        <span>{dynamicTurnData.unexpectedEvent}</span>
+                                      </div>
+                                      {dynamicTurnData.scaffoldHints?.vocabularyChips && (
+                                        <div className="flex flex-wrap gap-1 pt-1">
+                                          <span className="text-[10px] text-amber-700 font-semibold">추천 어휘:</span>
+                                          {dynamicTurnData.scaffoldHints.vocabularyChips.map((chip, cIdx) => (
+                                            <span key={cIdx} className="bg-white/80 px-1.5 py-0.5 rounded text-[10px] font-mono border border-amber-200">{chip}</span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  <div className="p-3 bg-pink-50 border border-pink-300 rounded-xl space-y-1.5">
+                                    <p className="font-bold text-xs text-pink-900 flex items-center gap-1">
+                                      🎉 실전 롤플레잉 완료 피드백
+                                    </p>
+                                    <p className="text-xs font-medium text-slate-800 bg-white/80 p-2.5 rounded-lg whitespace-pre-wrap leading-relaxed">
+                                      {rpState.feedback}
+                                    </p>
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -6488,6 +6553,38 @@ ${feedbackList.slice(-3).join('\n')}
 
               return (
                 <div className="space-y-6 animate-fade-in max-w-5xl mx-auto pb-12">
+                  {/* 🛡️ 교사용 AI 코파일럿 통합 패널 (Class Pulse, 진단 모둠, NEIS 승인 대기열, Firebase 관리 - 지연 로딩) */}
+                  <React.Suspense fallback={
+                    <div className="skeuo-deck p-6 text-center text-slate-500 font-bold text-sm">
+                      교사 AI 코파일럿 모듈 로딩 중...
+                    </div>
+                  }>
+                    <TeacherAgentCopilotPanel
+                      approvalQueue={approvalQueue}
+                      onResolveItem={async (id, resolution) => {
+                        await resolveApprovalQueueItem(id, resolution);
+                        showToast(`승인 대기 항목이 ${resolution.status === 'approved' || resolution.status === 'edited_approved' ? '승인' : '반려'}되었습니다.`, 'info');
+                      }}
+                      classPulseAlerts={classPulseAlerts}
+                      diagnosticGroups={diagnosticGroups}
+                      onApplyGroupIntervention={async (group) => {
+                        showToast(`'${group.title}' 진단 모둠 과제(${group.studentCount}명)가 배포되었습니다.`, 'success');
+                      }}
+                      onSaveFirebaseConfig={(cfg) => {
+                        saveFirebaseConfig(cfg);
+                        setIsFbConnected(isFirebaseReady());
+                        showToast("Firebase 설정이 저장되었습니다.", "success");
+                      }}
+                      onFlushOutbox={async () => {
+                        const res = await flushSyncOutbox({ googleScriptUrl: GOOGLE_SCRIPT_URL });
+                        setOutboxCount(res.remainingCount);
+                        showToast(`Outbox 동기화 완료: 성공 ${res.flushedCount}건, 잔여 ${res.remainingCount}건`, "info");
+                      }}
+                      isFirebaseConnected={isFbConnected}
+                      outboxCount={outboxCount}
+                    />
+                  </React.Suspense>
+
                   {/* 상단 티타늄 컨트롤 데크 */}
                   <div className="skeuo-deck p-4 sm:p-5 flex flex-wrap justify-between items-center gap-3">
                     <div>
@@ -6749,8 +6846,10 @@ ${feedbackList.slice(-3).join('\n')}
                   {activeSeTeukStudent && (() => {
                     const currentSeTeuk = seTeukResult[activeSeTeukStudent] || '';
                     const byteStats = calculateNeisBytes(currentSeTeuk);
-                    const isOverLimit = byteStats.bytes > 300;
-                    const bytePercent = Math.min(100, Math.round((byteStats.bytes / 300) * 100));
+                    const maxLimit = seTeukMode === '300B' ? 300 : 1500;
+                    const minSafe = seTeukMode === '300B' ? 240 : 1350;
+                    const isOverLimit = byteStats.bytes > maxLimit;
+                    const bytePercent = Math.min(100, Math.round((byteStats.bytes / maxLimit) * 100));
 
                     return (
                       <div className="skeuo-deck p-5 space-y-4 animate-fade-in border-2 border-teal-500">
@@ -6761,7 +6860,25 @@ ${feedbackList.slice(-3).join('\n')}
                               <h4 className="font-black text-sm text-slate-800">
                                 [{activeSeTeukStudent}] NEIS 과목별 세부능력 및 특기사항(세특) 초안
                               </h4>
-                              <span className="text-[11px] text-slate-500">2022 개정 교육과정 영어과 성취기준 반영 (250~300B 나이스 권장 규격)</span>
+                              <div className="flex items-center gap-2 mt-1">
+                                <span className="text-[11px] text-slate-500">2022 개정 교육과정 영어과 성취기준 반영</span>
+                                <div className="flex items-center p-0.5 rounded-md bg-slate-200 border border-slate-300 text-[10px] font-bold">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSeTeukMode('300B')}
+                                    className={`px-2 py-0.5 rounded transition-all ${seTeukMode === '300B' ? 'bg-teal-600 text-white' : 'text-slate-600'}`}
+                                  >
+                                    300B (단원/수행)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSeTeukMode('1500B')}
+                                    className={`px-2 py-0.5 rounded transition-all ${seTeukMode === '1500B' ? 'bg-indigo-600 text-white' : 'text-slate-600'}`}
+                                  >
+                                    1500B (학기말 종합)
+                                  </button>
+                                </div>
+                              </div>
                             </div>
                           </div>
                           <button 
@@ -6776,7 +6893,7 @@ ${feedbackList.slice(-3).join('\n')}
                           <div className="skeuo-inset p-8 text-center space-y-2">
                             <div className="animate-spin text-2xl">⏳</div>
                             <p className="text-xs font-bold text-slate-700">
-                              학생의 누적 오답 패턴과 연음/직청직해 발달 과정을 분석하여 250~300B NEIS 맞춤 문구를 생성하고 있습니다...
+                              학생의 누적 오답 패턴과 연음/직청직해 발달 과정을 분석하여 {seTeukMode} NEIS 맞춤 문구를 생성하고 있습니다...
                             </p>
                           </div>
                         ) : (
@@ -6786,18 +6903,18 @@ ${feedbackList.slice(-3).join('\n')}
                               {currentSeTeuk || "세특 문구를 생성하지 못했습니다."}
                             </div>
 
-                            {/* [개편] NEIS 250~300 Byte 정밀 계측기 패널 */}
+                            {/* [개편] NEIS Byte 정밀 계측기 패널 (300B / 1500B 가변 연동) */}
                             <div className="bg-slate-100 p-3 rounded-xl border border-slate-200 space-y-2">
                               <div className="flex flex-wrap justify-between items-center text-xs">
                                 <div className="flex items-center gap-2">
-                                  <span className={`skeuo-led ${isOverLimit ? 'led-red-on' : byteStats.bytes >= 240 ? 'led-green-on' : 'led-amber-on'}`}></span>
+                                  <span className={`skeuo-led ${isOverLimit ? 'led-red-on' : byteStats.bytes >= minSafe ? 'led-green-on' : 'led-amber-on'}`}></span>
                                   <span className="font-bold text-slate-800">
-                                    NEIS 바이트 계측: <strong className={isOverLimit ? 'text-rose-600 font-mono' : 'text-teal-700 font-mono'}>{byteStats.bytes}</strong> / 300 Bytes
+                                    NEIS 바이트 계측: <strong className={isOverLimit ? 'text-rose-600 font-mono' : 'text-teal-700 font-mono'}>{byteStats.bytes}</strong> / {maxLimit} Bytes
                                   </span>
                                   <span className="text-slate-400 font-medium">({currentSeTeuk.length}자)</span>
                                 </div>
                                 <span className={`text-[11px] font-bold ${isOverLimit ? 'text-rose-600' : 'text-slate-500'}`}>
-                                  {isOverLimit ? '⚠️ 300B 초과 (축소 권장)' : '✅ 나이스 250~300B 규격 충족'}
+                                  {isOverLimit ? `⚠️ ${maxLimit}B 초과 (축소 권장)` : `✅ 나이스 ${maxLimit}B 규격 충족`}
                                 </span>
                               </div>
 
@@ -6833,11 +6950,11 @@ ${feedbackList.slice(-3).join('\n')}
                                     String(d['반'] || d['classNum']) === String(sClass) &&
                                     String(d['번호'] || d['studentNum']) === String(sNum)
                                   );
-                                  generateSeTeuk(activeSeTeukStudent, studentRows.length > 0 ? studentRows : [{ name: sName, schoolGrade: sGrade }]);
+                                  generateSeTeuk(activeSeTeukStudent, studentRows.length > 0 ? studentRows : [{ name: sName, schoolGrade: sGrade }], seTeukMode);
                                 }} 
                                 className="skeuo-btn px-3 py-2 text-xs font-bold text-slate-700"
                               >
-                                🔄 다시 생성
+                                🔄 {seTeukMode}로 다시 생성
                               </button>
                             </div>
                           </div>
